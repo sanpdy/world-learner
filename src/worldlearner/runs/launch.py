@@ -2,6 +2,7 @@
 
 import dataclasses
 import importlib.util
+import secrets
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -11,7 +12,9 @@ import torch
 
 from worldlearner.core import build, make, seeds
 from worldlearner.learn import PPO, PPOConfig, make_policies, play, policies_by_group
+from worldlearner.scene import Recording, SceneSource, scene_of
 
+from . import files
 from .checkpoints import Checkpoint, Damaged
 from .record import Run, Status, create
 
@@ -126,12 +129,19 @@ def train(
 
 
 def evaluate(
-    run: Run, checkpoint: Checkpoint, *, episodes: int, seed: int = 0, sample: bool = False
+    run: Run,
+    checkpoint: Checkpoint,
+    *,
+    episodes: int,
+    seed: int = 0,
+    sample: bool = False,
+    record: int = 0,
 ) -> dict[str, Any]:
     """Play whole episodes with a Checkpoint and keep the result with the Run.
 
     The seeds are not those of training. With the same `seed`, every Checkpoint and every Fork meets
     the same starts. `sample` draws actions as in training instead of taking the most likely one.
+    The first `record` episodes are kept as replays.
     """
     training = build(Training, run.config)
     env = make(training.environment.name, episodes, training.environment.settings)
@@ -144,8 +154,72 @@ def evaluate(
             random = torch.Generator(training.device or env.device)
             random.manual_seed(int(seeds(seed, "evaluation actions", 1)[0]))
         starts = seeds(seed, "evaluation worlds", episodes)
-        played = play(env, policies_by_group(policies), starts, random=random)
+        watching = policies_by_group(policies)
+        if record:
+            source = scene_of(env)
+            if source is None:
+                raise LookupError(f"{env.spec.name} has no scene, so it cannot be recorded")
+            about = {
+                "environment": env.spec.name,
+                "run": run.id,
+                "step": checkpoint.step,
+                "digest": checkpoint.digest,
+                "seed": seed,
+            }
+            with _Recorder(run, source, range(min(record, episodes)), about) as recorder:
+                played = play(env, watching, starts, random=random, after_step=recorder.keep)
+            replays = recorder.saved
+        else:
+            played, replays = play(env, watching, starts, random=random), list[str]()
     finally:
         env.close()
     results = {"episodes": episodes, "seed": seed, "sample": sample, **played._asdict()}
+    results["replays"] = replays
     return run.add_evaluation(checkpoint, results)
+
+
+class _Recorder:
+    """Records the first episode of some worlds into the folder of a Run."""
+
+    def __init__(
+        self, run: Run, source: SceneSource, worlds: range, about: Mapping[str, Any]
+    ) -> None:
+        self.saved: list[str] = []
+        self._source, self._folder = source, run.folder / "replays"
+        self._folder.mkdir(exist_ok=True)
+        group = secrets.token_hex(3)
+        self._names = {w: f"{about['step']:012d}-{group}-{w:04d}.wlreplay" for w in worlds}
+        self._open = {
+            world: Recording(self._partial(world), source.description, {**about, "world": world})
+            for world in worlds
+        }
+        source.watch(worlds)
+
+    def _partial(self, world: int) -> Path:
+        return self._folder / (files.PARTIAL + self._names[world])
+
+    def keep(self) -> None:
+        for world, frame in self._source.frames():
+            if recording := self._open.get(world):
+                recording.add(frame)
+                if frame.final:
+                    self._finish(world)
+
+    def _finish(self, world: int) -> None:
+        self._open.pop(world).close()
+        files.sync(self._partial(world))
+        files.commit(self._partial(world), self._folder / self._names[world])
+        self.saved.append(self._names[world])
+        self._source.watch(list(self._open))
+
+    def __enter__(self) -> "_Recorder":
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, *_: object) -> None:
+        for world in list(self._open):
+            if kind is None:  # the world failed or was cut off, and what there is may explain it
+                self._finish(world)
+            else:
+                self._open.pop(world).close()
+                self._partial(world).unlink()
+        self.saved.sort()

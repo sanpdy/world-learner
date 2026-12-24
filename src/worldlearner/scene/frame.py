@@ -1,0 +1,186 @@
+"""What a world tells its viewers: which entities exist, where they are and what just happened.
+
+Lengths are metres, angles are radians, x points right, y away and z up. Nothing here says how
+anything looks. A viewer may draw the shapes, or put a sprite or a character in their place.
+"""
+
+import dataclasses
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, NamedTuple, Protocol, cast, get_args, runtime_checkable
+
+import numpy as np
+
+type Floats = np.ndarray[Any, np.dtype[np.float32]]
+type Integers = np.ndarray[Any, np.dtype[np.int32]]
+type Vector = tuple[float, float, float]
+
+NOBODY = -1
+
+Form = Literal["box", "sphere", "capsule", "cylinder"]
+
+
+class Shape(NamedTuple):
+    """One solid, fixed to its entity.
+
+    `size` holds full lengths: a box has x, y and z. The others have a diameter first, and a capsule
+    or cylinder then has its whole length, along z.
+    """
+
+    form: Form
+    size: tuple[float, ...]
+    position: Vector = (0.0, 0.0, 0.0)
+
+
+class Value(NamedTuple):
+    """A number that changes, such as health, with its usual range so that it can be a bar."""
+
+    name: str
+    low: float = 0.0
+    high: float = 1.0
+
+
+@dataclasses.dataclass(frozen=True)
+class Kind:
+    """What entities of one sort have in common."""
+
+    name: str
+    shapes: tuple[Shape, ...] = ()
+    values: tuple[Value, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class SceneDescription:
+    """What stays the same for the whole life of a world. Sent once."""
+
+    dimensions: Literal[2, 3]
+    """With 2, everything happens in the plane of x and z."""
+    seconds_per_tick: float
+    low: Vector
+    high: Vector
+    """The corners of the space worth looking at."""
+    kinds: tuple[Kind, ...]
+    numbers: tuple[Value, ...] = ()
+    """Numbers about the world as a whole, such as the score."""
+
+    @property
+    def width(self) -> int:
+        """How many values each row of `SceneFrame.values` has."""
+        return max((len(kind.values) for kind in self.kinds), default=0)
+
+    def to_json(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_json(cls, given: Mapping[str, Any]) -> "SceneDescription":
+        def values(rows: Sequence[Sequence[Any]]) -> tuple[Value, ...]:
+            return tuple(Value(*row) for row in rows)
+
+        kinds: list[Kind] = []
+        for kind in given["kinds"]:
+            shapes = tuple(Shape(f, tuple(size), _vector(at)) for f, size, at in kind["shapes"])
+            if unknown := {shape.form for shape in shapes} - set(get_args(Form)):
+                raise ValueError(f"unknown shapes: {sorted(unknown)}")
+            kinds.append(Kind(kind["name"], shapes, values(kind["values"])))
+        return cls(
+            given["dimensions"],
+            given["seconds_per_tick"],
+            _vector(given["low"]),
+            _vector(given["high"]),
+            tuple(kinds),
+            values(given["numbers"]),
+        )
+
+
+def _vector(given: Sequence[float]) -> Vector:
+    x, y, z = given
+    return x, y, z
+
+
+class SceneEvent(NamedTuple):
+    """Something that happened at one tick, such as "hit", "born" or "said"."""
+
+    tick: int
+    name: str
+    who: int = NOBODY
+    other: int = NOBODY
+    text: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class SceneFrame:
+    """Everything in one world at one tick, with a row for each entity.
+
+    A frame needs no other frame to be understood, so any of them can be skipped.
+    """
+
+    episode: int
+    tick: int
+    entity: Integers
+    """Stays with an entity for as long as it exists, and is not used again in the episode."""
+    kind: Integers
+    """Which of the description's kinds it is."""
+    position: Floats
+    """`[entities, 3]`"""
+    rotation: Floats
+    """`[entities, 4]`: a unit quaternion, w first."""
+    values: Floats
+    """`[entities, description.width]`: the values of its kind, in order, and then zeros."""
+    numbers: Floats
+    events: tuple[SceneEvent, ...] = ()
+    final: bool = False
+    """The episode ends with this frame."""
+
+    def check(self, description: SceneDescription) -> None:
+        """Raise `ValueError` if the frame does not fit the description."""
+        count = len(self.entity)
+        for name, dtype, shape in (
+            ("entity", np.int32, (count,)),
+            ("kind", np.int32, (count,)),
+            ("position", np.float32, (count, 3)),
+            ("rotation", np.float32, (count, 4)),
+            ("values", np.float32, (count, description.width)),
+            ("numbers", np.float32, (len(description.numbers),)),
+        ):
+            array = cast("Floats", getattr(self, name))
+            if array.dtype != dtype or array.shape != shape:
+                raise ValueError(
+                    f"tick {self.tick}: {name} is {array.dtype} {array.shape}, "
+                    f"expected {np.dtype(dtype)} {shape}"
+                )
+            if not np.isfinite(array).all():
+                raise ValueError(f"tick {self.tick}: {name} has a number that is not finite")
+        if len(np.unique(self.entity)) != count:
+            raise ValueError(f"tick {self.tick}: two entities have the same identity")
+        if ((self.kind < 0) | (self.kind >= len(description.kinds))).any():
+            raise ValueError(f"tick {self.tick}: an entity is of a kind that was not described")
+
+
+class SceneSource(Protocol):
+    """How an environment shows its worlds. It costs nothing for worlds that nobody watches."""
+
+    @property
+    def description(self) -> SceneDescription: ...
+
+    def watch(self, worlds: Sequence[int]) -> None:
+        """Publish these worlds, and no others, from the next step or reset on."""
+        ...
+
+    def frames(self) -> Sequence[tuple[int, SceneFrame]]:
+        """World and frame, for each world that is watched, from the last step or reset only.
+
+        When an episode ended in that step, there are two: how it ended, which is `final`, and how
+        the next one starts.
+        """
+        ...
+
+
+@runtime_checkable
+class HasScene(Protocol):
+    def scene(self) -> SceneSource | None:
+        """None if this environment has no picture."""
+        ...
+
+
+def scene_of(env: object) -> SceneSource | None:
+    """The scene of an environment, if it has one."""
+    return env.scene() if isinstance(env, HasScene) else None

@@ -1,6 +1,6 @@
 """Single-agent environments from Gymnasium, run one after another on the CPU."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import gymnasium
@@ -21,6 +21,9 @@ from worldlearner.core import (
     Tensors,
     environment,
 )
+from worldlearner.scene import SceneFrame, SceneSource
+
+from .gymnasium_scenes import Drawing, drawing
 
 type Array = np.ndarray[Any, Any]
 
@@ -52,6 +55,11 @@ class GymEnv:
             max_ticks=about.max_episode_steps if about else None,
             determinism=0 if about is None or about.nondeterministic else 1,
         )
+        drawings = [d for env in envs if (d := drawing(env.unwrapped))]
+        self._scene = _GymScene(drawings) if drawings else None
+
+    def scene(self) -> SceneSource | None:
+        return self._scene
 
     def reset(self, seeds: Tensor) -> Mapping[str, Ready]:
         self._ticks = np.zeros(self.num_worlds, np.int64)
@@ -59,6 +67,9 @@ class GymEnv:
         seen = self._blank()
         for world, env in enumerate(self._envs):
             seen[world, 0] = self._observed(env.reset(seed=int(seeds[world]))[0])
+        if self._scene:
+            self._scene.clear()
+            self._scene.show(self._episode, self._ticks)
         return self._ready(seen, np.ones(self.num_worlds, np.bool_))
 
     def step(self, actions: Mapping[str, Tensors]) -> Step:
@@ -74,6 +85,9 @@ class GymEnv:
             reward[world] = earned
         ended = (terminated | truncated)[:, 0]
         self._ticks += 1
+        if self._scene:
+            self._scene.clear()
+            self._scene.show(self._episode, self._ticks, ended)
         self._ticks[ended] = 0
         self._episode[ended] += 1
         now = successor
@@ -81,6 +95,8 @@ class GymEnv:
             now = successor.copy()
             for world in np.flatnonzero(ended):
                 now[world, 0] = self._observed(self._envs[world].reset()[0])
+            if self._scene:
+                self._scene.show(self._episode, self._ticks, only=ended)
         earned = torch.from_numpy(reward)
         outcome = Outcome(
             torch.from_numpy(occupant)[:, None],
@@ -118,6 +134,32 @@ class GymEnv:
         who = torch.from_numpy(self._episode.copy())[:, None]
         observation = {"observation": torch.from_numpy(seen)}
         return {"agent": Ready(observation, here, who, torch.from_numpy(first.copy())[:, None])}
+
+
+class _GymScene:
+    def __init__(self, drawings: list[Drawing]) -> None:
+        self.description = drawings[0].description
+        self._drawings = drawings
+        self._watched: list[int] = []
+        self._frames: list[tuple[int, SceneFrame]] = []
+
+    def watch(self, worlds: Sequence[int]) -> None:
+        self._watched = sorted(set(worlds))
+
+    def frames(self) -> list[tuple[int, SceneFrame]]:
+        return self._frames
+
+    def clear(self) -> None:
+        self._frames = []
+
+    def show(
+        self, episode: Array, tick: Array, final: Array | None = None, only: Array | None = None
+    ) -> None:
+        for world in self._watched:
+            if only is None or only[world]:
+                last = final is not None and bool(final[world])
+                frame = self._drawings[world].draw(int(episode[world]), int(tick[world]), last)
+                self._frames.append((world, frame))
 
 
 def _numpy_dtype(dtype: torch.dtype) -> Any:

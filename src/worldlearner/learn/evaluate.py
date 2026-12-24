@@ -1,6 +1,6 @@
 """Measuring a policy without teaching it."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 import torch
@@ -27,14 +27,17 @@ def play(
     *,
     random: torch.Generator | None = None,
     limit: int = 100_000,
+    after_step: Callable[[], None] = lambda: None,
 ) -> Played:
     """Play one episode in every world, and count every agent that took part.
 
     Exactly one episode each, because stopping after a number of episodes would favour short ones.
     Without `random` the policies always choose the most likely action.
+    `after_step` is called after the reset and after every step, for example to record the scene.
     """
     device = next(iter(next(iter(policies.values())).parameters())).device
     ready = env.reset(seeds.to(env.device))
+    after_step()
     open_worlds = torch.ones(env.num_worlds, dtype=torch.bool, device=env.device)
     failed = 0
     reward = {k: torch.zeros_like(r.occupant, dtype=torch.float64) for k, r in ready.items()}
@@ -50,6 +53,7 @@ def play(
             sent = policies[name].to_env(choice.action)
             actions[name] = {k: v.to(env.device) for k, v in sent.items()}
         step = env.step(actions)
+        after_step()
         ready = step.ready
         error = (step.world_error != 0) & open_worlds
         failed += int(error.sum())

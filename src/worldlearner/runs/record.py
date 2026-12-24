@@ -8,6 +8,7 @@
       events.jsonl      when each attempt started and how it ended
       metrics/0001.jsonl    one file per attempt
       checkpoints/000000004096/
+      replays/          recorded episodes, made by evaluations
       evaluations/      one file each; kept apart from what training reports
 
 A Run is started once and may be continued after an interruption, which is a new attempt. Its
@@ -138,6 +139,10 @@ class Run:
         checkpoint.verify()
         return Parent(self.id, checkpoint.step, checkpoint.digest)
 
+    def replays(self) -> list[Path]:
+        """Recorded episodes, by the step of their Checkpoint."""
+        return sorted((self.folder / "replays").glob("[!.]*.wlreplay"))
+
     def evaluations(self) -> list[dict[str, Any]]:
         """Every evaluation, oldest first."""
         return [files.read_json(p) for p in sorted((self.folder / "evaluations").glob("[!.]*"))]
@@ -214,7 +219,7 @@ def create(
         texts["changes.patch"] = patch
     root.mkdir(parents=True, exist_ok=True)
     partial = root / (files.PARTIAL + run_id)
-    for folder in ("metrics", "checkpoints", "evaluations"):
+    for folder in ("metrics", "checkpoints", "evaluations", "replays"):
         (partial / folder).mkdir(parents=True)
     for file, text in texts.items():
         (partial / file).write_bytes(text)

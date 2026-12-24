@@ -56,6 +56,9 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--sample", action="store_true", help="draw actions instead of taking the most likely one"
     )
+    evaluate.add_argument(
+        "--record", type=int, default=0, metavar="N", help="keep the first N episodes as replays"
+    )
     command("runs", _runs, "List the recorded Runs, newest first.", "root")
     copying = command("copy", _copy, "Copy a Run into another folder of Runs.", "run", "root")
     copying.add_argument("to", type=Path)
@@ -141,6 +144,7 @@ def _evaluate(arguments: argparse.Namespace) -> int:
         episodes=arguments.episodes,
         seed=arguments.seed,
         sample=arguments.sample,
+        record=arguments.record,
     )
     for group, returns in results["returns"].items():
         if returns:
@@ -149,6 +153,8 @@ def _evaluate(arguments: argparse.Namespace) -> int:
                 f"{group}: return {statistics.fmean(returns):.1f} (spread {spread:.1f}, lowest "
                 f"{min(returns):.1f}) over {len(returns)} agents at step {results['step']:,}"
             )
+    for name in results["replays"]:
+        print(run.folder / "replays" / name)
     for problem in ("failed_worlds", "unfinished_worlds"):
         if results[problem]:
             print(f"{problem.replace('_', ' ')}: {results[problem]}")
