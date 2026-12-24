@@ -44,7 +44,8 @@ class Jobs:
     """The commands that this server started. They write to files, because a process whose output
     nobody reads any more would otherwise fail when the server stops."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, within: Path) -> None:
+        self._within = within
         self._root, self._logs = root.absolute(), root.absolute() / ".studio"
         self._jobs: list[Job] = []
 
@@ -104,6 +105,7 @@ class Jobs:
         with log.open("wb") as output:
             process = subprocess.Popen(
                 [sys.executable, "-m", "worldlearner", *command, f"--root={self._root}"],
+                cwd=self._within,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,

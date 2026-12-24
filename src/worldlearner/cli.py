@@ -1,7 +1,6 @@
 """The `wl` command."""
 
 import argparse
-import copy
 import json
 import signal
 import statistics
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from worldlearner import doctor, runs
+from worldlearner.kit import templates
 from worldlearner.runs import presets
 
 if TYPE_CHECKING:
@@ -25,8 +25,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return arguments.do(arguments)
     except (LookupError, OSError, ValueError, runs.Damaged, runs.Unavailable) as error:
-        print(f"wl: {error.args[-1] if error.args else error}", file=sys.stderr)
+        print(f"wl: {error.args[-1] if error.args else error}{_place(error)}", file=sys.stderr)
         return 1
+    except Exception as error:
+        if place := _place(error):  # a mistake in somebody's world, and not in this program
+            print(f"wl: {type(error).__name__}: {error}{place}", file=sys.stderr)
+            return 1
+        raise
+
+
+def _place(error: Exception) -> str:
+    """The line in a world that an error comes from."""
+    from worldlearner.core import blame
+
+    found = blame(error)
+    return f" ({found})" if found else ""
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,13 +54,30 @@ def _parser() -> argparse.ArgumentParser:
         return added
 
     command("doctor", _doctor, "Report what this machine can do.")
+    new = command("new", _new, "Make a new world that already runs, trains and displays.")
+    new.add_argument("world", help="its name, which is also the name of its folder")
+    new.add_argument(
+        "--from",
+        dest="template",
+        default="tick-2d",
+        help="; ".join(f"{name}: {about}" for name, about in templates.TEMPLATES.items()),
+    )
+    check = command("check", _check, "Look for mistakes in a world.")
+    check.add_argument("world")
+    dev = command("dev", _studio, "Open the Studio on a world, and play it again as you edit it.")
+    dev.add_argument("world")
+    preview = command("preview", _preview, "What the Studio runs to show a world.", "root")
+    preview.add_argument("world")
+    preview.add_argument("--out", type=Path, required=True)
     train = command("train", _train, "Train a new Run.", "set", "name", "seed", "root")
-    train.add_argument("what", help=f"{', '.join(presets.PRESETS)}, or a .json file with settings")
+    train.add_argument("what", help="a world, cartpole, or a .json file with settings")
     command("resume", _resume, "Continue a Run that was interrupted or stopped.", "run", "root")
     command("stop", _stop, "Ask a Run to save and stop, wherever it is running.", "run", "root")
-    studio = command("studio", _studio, "Open the Studio.", "root")
-    studio.add_argument("--port", type=int, default=0, help="default: any free one")
-    studio.add_argument("--no-browser", action="store_true", help="only print the address")
+    studio = command("studio", _studio, "Open the Studio.")
+    for one in (studio, dev):
+        _ARGUMENTS["root"](one)
+        one.add_argument("--port", type=int, default=0, help="default: any free one")
+        one.add_argument("--no-browser", action="store_true", help="only print the address")
     command(
         "fork",
         _fork,
@@ -112,15 +142,48 @@ def _copy(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _new(arguments: argparse.Namespace) -> int:
+    name = presets.free_name(arguments.world)
+    templates.copy(arguments.template, Path(name))
+    print(f"{Path(name, presets.CODE)} is the whole world. Next:")
+    print(f"  wl dev {name}      see it, and edit it while it plays")
+    print(f"  wl check {name}    look for mistakes")
+    print(f"  wl train {name}    teach its agent")
+    return 0
+
+
+def _check(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import preview
+
+    settings = preview.saved_settings(arguments.world, Path.cwd())
+    report = preview.check(arguments.world, Path.cwd(), settings)
+    for problem in report.problems:
+        print(problem)
+        if problem.fix:
+            print(f"  likely fix: {problem.fix}")
+    if report.ok:
+        endings = report.seen.get("world endings", 0)
+        print(f"no problems found in {endings} finished episodes")
+        if not endings:
+            print("  so what happens at the end of one was not tested")
+    return not report.ok
+
+
+def _preview(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import preview
+
+    _use_few_threads()
+    preview.watch(arguments.world, Path.cwd(), arguments.root, arguments.out)
+    return 0
+
+
 def _train(arguments: argparse.Namespace) -> int:
     from worldlearner.runs import launch
 
-    if arguments.what in presets.PRESETS:
-        config = copy.deepcopy(presets.PRESETS[arguments.what])
-    elif arguments.what.endswith(".json"):
+    if arguments.what.endswith(".json"):
         config = json.loads(Path(arguments.what).read_text(encoding="utf-8"))
     else:
-        raise LookupError(f"there is no preset {arguments.what}, only {', '.join(presets.PRESETS)}")
+        config = presets.config(arguments.what, Path.cwd())
     name = arguments.name or Path(arguments.what).stem
     changed = _changed(config, arguments.set)
     return _work(launch.new(arguments.root, name, changed, arguments.seed))
@@ -140,7 +203,10 @@ def _studio(arguments: argparse.Namespace) -> int:
         from worldlearner.server import serve
     except ModuleNotFoundError as error:
         raise LookupError(f"the Studio needs {error.name}: uv sync --extra studio") from error
-    serve(arguments.root, port=arguments.port, browser=not arguments.no_browser)
+    world = getattr(arguments, "world", "")
+    if world:
+        presets.config(world, Path.cwd())  # says so if there is none
+    serve(arguments.root, port=arguments.port, browser=not arguments.no_browser, world=world)
     return 0
 
 

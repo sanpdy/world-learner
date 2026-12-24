@@ -25,9 +25,11 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
+from worldlearner.kit import templates
 from worldlearner.runs import Run, Status, presets
 
 from .jobs import Jobs, Refused
+from .previews import Previews
 
 STATIC = Path(__file__).parent / "static"
 LOCAL = ("127.0.0.1", "localhost")
@@ -79,9 +81,15 @@ def _error(text: str, status: int) -> Response:
     return JSONResponse({"error": text}, status)
 
 
-def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starlette:
-    """`origins` are other addresses that may use this server, such as one for development."""
-    jobs = Jobs(root)
+def make_app(
+    root: Path, token: str, *, within: Path | None = None, origins: tuple[str, ...] = ()
+) -> Starlette:
+    """`within` holds the world folders, by default the current folder does.
+
+    `origins` are other addresses that may use this server, such as one for development.
+    """
+    within = (within or Path.cwd()).absolute()
+    jobs, previews = Jobs(root, within), Previews(root, within)
 
     def run_of(request: Request) -> Run:
         run = request.path_params["run"]
@@ -92,8 +100,31 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
     def listing(_: Request) -> Any:
         return {"runs": [entry._asdict() for entry in runs.entries(root)], "jobs": jobs.list()}
 
-    def known_presets(_: Request) -> Any:
-        return presets.PRESETS
+    def known_worlds(_: Request) -> Any:
+        found = {name: _world(name, within) for name in presets.worlds(within)}
+        known = {name: {"config": config} for name, config in presets.PRESETS.items()}
+        return {"worlds": found | known, "templates": templates.TEMPLATES}
+
+    def new_world(_: Request, given: Mapping[str, Any]) -> Any:
+        name = presets.free_name(_need(given, "name", str))
+        templates.copy(_need(given, "template", str), within / name)
+        return _world(name, within)
+
+    def world_of(request: Request) -> str:
+        world = request.path_params["world"]
+        if not presets.is_world(world, within):
+            raise LookupError(f"there is no world {world}")
+        return world
+
+    def preview(request: Request, given: Mapping[str, Any]) -> Any:
+        settings = given.get("settings", {})
+        if not isinstance(settings, dict):
+            raise ValueError("settings must be an object")
+        return previews.ask(world_of(request), cast("dict[str, Any]", settings))
+
+    def preview_replay(request: Request) -> Any:
+        path = previews.replay(world_of(request), request.path_params["name"])
+        return FileResponse(path, media_type="application/octet-stream")
 
     def one(request: Request) -> Any:
         run = run_of(request)
@@ -107,6 +138,7 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
             "config": run.config,
             "provenance": run.provenance,
             "world": run.world,
+            "code": _code_state(run, within),
             "events": run.events(),
             "checkpoints": [checkpoint.step for checkpoint in run.checkpoints()],
             "evaluations": run.evaluations(),
@@ -132,8 +164,7 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
 
     def train(request: Request, given: Mapping[str, Any]) -> Any:
         preset = _need(given, "preset", str)
-        if preset not in presets.PRESETS:
-            raise LookupError(f"there is no preset {preset}")
+        presets.config(preset, within)  # says so if there is none
         return {"id": jobs.train(preset, *_common(given))}
 
     def fork(request: Request, given: Mapping[str, Any]) -> Any:
@@ -161,7 +192,10 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
     routes: list[Route | Mount] = [
         Route("/api/runs", _answer(listing)),
         Route("/api/runs", _change(train), methods=["POST"]),
-        Route("/api/presets", _answer(known_presets)),
+        Route("/api/worlds", _answer(known_worlds)),
+        Route("/api/worlds", _change(new_world), methods=["POST"]),
+        Route("/api/worlds/{world}/preview", _change(preview), methods=["POST"]),
+        Route("/api/worlds/{world}/preview/{name}", _answer(preview_replay)),
         Route(one_run, _answer(one)),
         Route(one_run + "/metrics", _answer(metrics)),
         Route(one_run + "/replays/{name}", _answer(replay)),
@@ -177,6 +211,30 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
     app = Starlette(routes=routes)
     app.add_middleware(Guard, token=token, origins=origins)
     return app
+
+
+def _world(name: str, within: Path) -> dict[str, Any]:
+    folder = str(within / name)
+    try:
+        return {"folder": folder, "config": presets.config(name, within)}
+    except ValueError as error:
+        return {"folder": folder, "config": {}, "error": str(error)}
+
+
+def _code_state(run: Run, within: Path) -> str:
+    """Whether the world still has the rules that this Run learned."""
+    if run.code is None:
+        return "installed"
+    kept = next(iter(run.code.iterdir()))
+    now = within / kept.name
+    if not now.is_dir():
+        return "gone"
+    same = all(
+        (now / path.relative_to(kept)).is_file()
+        and (now / path.relative_to(kept)).read_bytes() == path.read_bytes()
+        for path in kept.rglob("*.py")
+    )
+    return "same" if same else "changed"
 
 
 async def _not_built(_: Request) -> Response:
@@ -209,7 +267,7 @@ async def _respond(work: Callable[[], Any]) -> Response:
         result = await run_in_threadpool(work)
     except LookupError as error:
         return _error(str(error.args[0]), 404)
-    except (Refused, runs.Unavailable, runs.Damaged) as error:
+    except (FileExistsError, Refused, runs.Unavailable, runs.Damaged) as error:
         return _error(str(error), 409)
     except ValueError as error:
         return _error(str(error), 400)
@@ -238,14 +296,15 @@ def _change(work: Callable[[Request, Mapping[str, Any]], Any]) -> Handler:
     return handle
 
 
-def serve(root: Path, *, port: int = 0, browser: bool = True) -> None:
-    """Run until Ctrl+C. Training that was started goes on afterwards."""
+def serve(root: Path, *, port: int = 0, browser: bool = True, world: str = "") -> None:
+    """Run until Ctrl+C. Training that was started goes on afterwards. `world` is shown first."""
     token = secrets.token_urlsafe(24)
     with socket.socket() as listening:
         listening.bind(("127.0.0.1", port))
         listening.listen()  # from here on a browser waits instead of being refused
         # After the #, so that the browser sends the token to nobody and no log shows it.
-        address = f"http://127.0.0.1:{listening.getsockname()[1]}/#{token}"
+        query = f"?world={world}" if world else ""
+        address = f"http://127.0.0.1:{listening.getsockname()[1]}/{query}#{token}"
         print(address, flush=True)
         if browser:
             webbrowser.open(address)

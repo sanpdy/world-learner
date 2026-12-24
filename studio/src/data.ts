@@ -1,7 +1,7 @@
 /** What the server knows, kept up to date while the Studio is open. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bytes, get, type Detail, type Entry, type Job, type Metrics } from "./api";
+import { bytes, get, post, type Config, type Detail, type Entry, type Job, type Metrics, type Preview } from "./api";
 import { readReplay, type Replay } from "./replay";
 
 const PAUSE = 1000;
@@ -11,8 +11,9 @@ export interface Known {
   metrics: Metrics;
 }
 
-/** Runs and jobs, asked for once a second, and the details of the Runs in `wanted`. */
-export function useServer(wanted: string[]) {
+/** Runs and jobs, asked for once a second, and the details of the Runs in `wanted`.
+ * Those are read again when `place` changes, because the world of a Run may have been edited. */
+export function useServer(wanted: string[], place: string) {
   const [runs, setRuns] = useState<Entry[] | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [known, setKnown] = useState<Record<string, Known>>({});
@@ -66,7 +67,10 @@ export function useServer(wanted: string[]) {
   }, [refresh]);
 
   const names = wanted.join();
-  useEffect(() => void refresh(), [names, refresh]);
+  useEffect(() => {
+    seen.current = {};
+    void refresh();
+  }, [names, place, refresh]);
   return { runs, jobs, known, lost, refresh };
 }
 
@@ -77,20 +81,19 @@ function keep<T>(set: (change: (before: T) => T) => void, value: NonNullable<T>)
 
 const loaded = new Map<string, Replay>();
 
-/** A replay by its Run and file name. The one before stays until the next is ready. */
-export function useReplay(run: string | null, name: string | null) {
+/** A replay by its address. The one before stays until the next is ready. */
+export function useReplay(path: string | null) {
   const [state, setState] = useState<{ replay: Replay | null; error: string | null }>({ replay: null, error: null });
   useEffect(() => {
-    if (!run || !name) {
+    if (!path) {
       setState({ replay: null, error: null });
       return;
     }
     let over = false;
-    const key = `${run}/${name}`;
     const load = async () => {
-      const replay = loaded.get(key) ?? (await readReplay(await bytes(`/runs/${run}/replays/${name}`)));
-      loaded.delete(key); // to the end, so that the oldest is dropped first
-      loaded.set(key, replay);
+      const replay = loaded.get(path) ?? (await readReplay(await bytes(path)));
+      loaded.delete(path); // to the end, so that the oldest is dropped first
+      loaded.set(path, replay);
       if (loaded.size > 30) loaded.delete(loaded.keys().next().value!);
       if (!over) setState({ replay, error: null });
     };
@@ -98,6 +101,36 @@ export function useReplay(run: string | null, name: string | null) {
     return () => {
       over = true;
     };
-  }, [run, name]);
+  }, [path]);
   return state;
+}
+
+/** How a world plays with these settings, asked for again and again while it is on the screen. */
+export function usePreview(world: string | null, settings: Config): Preview | null {
+  const [state, setState] = useState<{ world: string; preview: Preview } | null>(null);
+  const wanted = JSON.stringify(settings);
+  useEffect(() => {
+    if (!world) return;
+    let timer = 0;
+    let over = false;
+    const turn = async () => {
+      if (!document.hidden) {
+        try {
+          const preview = await post<Preview>(`/worlds/${world}/preview`, { settings: JSON.parse(wanted) as Config });
+          if (over) return;
+          // While there is a mistake, the last episode that worked stays on the screen.
+          keep(setState, { world, preview });
+        } catch {
+          // The list of Runs is asked for as well, and says that the server is gone.
+        }
+      }
+      if (!over) timer = window.setTimeout(turn, 300);
+    };
+    void turn();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [world, wanted]);
+  return state?.world === world ? state.preview : null;
 }

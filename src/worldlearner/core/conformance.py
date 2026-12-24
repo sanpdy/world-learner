@@ -10,6 +10,7 @@ from torch import Tensor
 
 from .dense import DenseEnv, Ready, Step
 from .events import Decision, EventEnv, Events, Reply
+from .registry import blame
 from .spec import EMPTY, Continuous, Discrete, EnvSpec, GroupSpec, Tensors, places
 
 
@@ -19,8 +20,39 @@ class Problem:
     where: str
     message: str
 
+    @property
+    def fix(self) -> str:
+        """What usually helps, or "" if nobody knows."""
+        return next((fix for part, fix in _FIXES.items() if part in self.message), "")
+
     def __str__(self) -> str:
         return f"tick {self.tick}, {self.where}: {self.message}"
+
+
+_FIXES = {
+    "expected shape": "add or remove a dimension: every tensor is [worlds, slots, ...]",
+    "expected torch.": "convert the tensor, for example with .float(), .long() or .bool()",
+    "expected device": "create tensors on the device of the environment",
+    "expected groups": "return an entry for every group in the EnvSpec, and no others",
+    "not a finite number": "look for a division by zero, or a value that grows without end",
+    "outside ": "scale or clamp the value, or widen low and high of its Field",
+    "no legal option": "leave at least one option allowed for everyone who must act",
+    "a second run": "draw every random number from `dice`, or from the seeds that reset is given",
+    "a run with fewer worlds": "one world affects another: look for a sum, mean or max over "
+    "the first dimension, or for random numbers that all worlds share",
+    "still running at max_ticks": "end the world at max_ticks, or raise it in the EnvSpec",
+    "read after the reset": "compute the successor before the next episode is started",
+    "differs from the next observation": "compute both from the same state",
+    "do not add up": "make the reward the sum of its terms",
+    "has not ended": "set world_ended when nobody is left",
+    "is_first": "set is_first exactly for agents that have not acted before",
+    "identity": "give every new agent a number that was never used before in this world",
+    "not set for a new agent": "set is_first exactly for agents that have not acted before",
+    "set for an agent that was already here": "clear is_first after an agent's first step",
+    "this agent has no ending": "set terminated or truncated for everyone when a world ends",
+    "a truncated agent has no successor": "set successor_valid wherever truncated is set",
+    "not 0 after the world ended": "report elapsed_ticks from after the reset",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,6 +83,9 @@ class _Notes:
             place = ", ".join(f"{n} {i}" for n, i in zip(("world", "slot"), first, strict=False))
             if (where, message) not in self.problems:
                 self.problems[where, message] = Problem(tick, where, f"{message} ({place})")
+
+    def crashed(self, tick: int, error: Exception) -> None:
+        self.add(tick, blame(error) or "step", f"{type(error).__name__}: {error}")
 
     def report(self) -> Report:
         return Report(tuple(self.problems.values()), dict(self.seen))
@@ -85,7 +120,11 @@ def _drive(env: DenseEnv, notes: _Notes, ticks: int, seed: int) -> _History | No
     rng = torch.Generator().manual_seed(seed)
     spec, worlds = env.spec, env.num_worlds
     seeds = torch.arange(worlds, dtype=torch.int64, device=env.device) + seed
-    ready = env.reset(seeds)
+    try:
+        ready = env.reset(seeds)
+    except Exception as error:
+        notes.crashed(0, error)
+        return None
     if not _check_shapes(env, notes, 0, ready, None):
         return None
     before = _copy_ready(ready)
@@ -102,7 +141,11 @@ def _drive(env: DenseEnv, notes: _Notes, ticks: int, seed: int) -> _History | No
     stale = _StaleSuccessor(notes)
     for tick in range(1, ticks + 1):
         actions = {g: _random_action(spec.groups[g], r, rng) for g, r in before.items()}
-        step = env.step(actions)
+        try:
+            step = env.step(actions)
+        except Exception as error:
+            notes.crashed(tick, error)
+            return None
         if not _check_shapes(env, notes, tick, step.ready, step):
             return None
         history.actions.append(actions)

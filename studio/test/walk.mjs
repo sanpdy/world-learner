@@ -1,15 +1,16 @@
 /** Uses the Studio as a person would, from an empty folder. `node test/walk.mjs [folder for pictures]` */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 
 const pictures = process.argv[2];
 const root = mkdtempSync(join(tmpdir(), "studio-"));
-const python = process.env.PYTHON ?? "python";
-const server = spawn(python, ["-m", "worldlearner", "studio", "--no-browser", `--root=${root}`], {
+const python = process.env.PYTHON?.includes("/") ? resolve(process.env.PYTHON) : (process.env.PYTHON ?? "python");
+const server = spawn(python, ["-m", "worldlearner", "studio", "--no-browser", `--root=${join(root, "runs")}`], {
+  cwd: root, // world folders are made here
   stdio: ["ignore", "pipe", "inherit"],
 });
 const address = await new Promise((found, failed) => {
@@ -98,7 +99,44 @@ try {
   await button("2×", true).waitFor();
   say("a command from the palette works");
 
+  await page.keyboard.press("w");
+  await page.getByPlaceholder("my_world").fill("meteors");
+  await picture("7-new-world");
+  await button("Make it").click();
+  await page.getByText("meteors as it is now, played at random").waitFor({ timeout: 30_000 });
+  await page.getByText(/No problems found/).waitFor({ timeout: 30_000 });
+  say("a new world plays before it is trained");
+  await picture("8-world");
+  await page.getByLabel("steps", { exact: true }).fill("400000");
+  await button("Start Run").click();
+  await page.locator(".left .row", { hasText: "meteors" }).waitFor({ timeout: 60_000 });
+  await page.locator("footer", { hasText: /meteors.*finished at step/ }).waitFor({ timeout: 90_000 });
+  await page.waitForTimeout(2500);
+  await picture("9-world-trained");
+  await page.keyboard.press("1");
+  await page.getByText(/meteors as it is now, played by meteors from step 4/).waitFor({ timeout: 30_000 });
+  say("the trained agent plays the world");
+  const code = join(root, "meteors", "world.py");
+  const written = readFileSync(code, "utf8");
+  const edit = async (from, to, sign) => {
+    must(written.includes(from), `editing: ${from}`);
+    const start = Date.now();
+    writeFileSync(code, written.replace(from, to));
+    await page.getByText(sign).first().waitFor({ timeout: 30_000 });
+    say(`  shown after ${Date.now() - start} ms`);
+  };
+  await edit('("gem", "hit", "closer")', '("gem", "hit", "nearer")', /'closer', 'gem', 'hit'.*nearer/);
+  await picture("10-mistake");
+  await edit("HEARTS = 3", "HEARTS = 5", /No problems found/);
+  await page.getByLabel("gravity").fill("6");
+  await page.waitForTimeout(3000);
+  await picture("11-tried");
+  await page.locator("header").click({ position: { x: 400, y: 10 } });
+  await page.evaluate("document.activeElement.blur()");
+
   await page.keyboard.press("2");
+  await page.getByText("edited since").waitFor();
+  say("the Run says that its world has changed");
   await page.getByLabel("rate", { exact: true }).fill("fast");
   await button("Fork with 1 change").click();
   await page.getByText(/rate must be float/).waitFor({ timeout: 60_000 });

@@ -17,7 +17,7 @@ ALLOWED: dict[str, set[str]] = {
     "adapters": {"core", "scene"},
     "learn": {"core"},
     "runs": {"core", "scene", "learn"},
-    "server": {"runs", "scene"},
+    "server": {"runs", "scene", "kit"},
 }
 # These sit above the modules and may use any of them.
 TOP_LEVEL = {"__init__", "cli", "__main__", "doctor"}

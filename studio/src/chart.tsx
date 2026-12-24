@@ -18,7 +18,7 @@ export const short = (value: number): string => {
   const size = Math.abs(value);
   if (size >= 1e6) return `${+(value / 1e6).toFixed(1)}M`;
   if (size >= 1e4) return `${+(value / 1e3).toFixed(0)}k`;
-  if (size >= 100 || Number.isInteger(value)) return value.toLocaleString("en", { maximumFractionDigits: 0 });
+  if (size >= 100 || Number.isInteger(value)) return (value + 0).toLocaleString("en", { maximumFractionDigits: 0 });
   return size >= 1 ? value.toFixed(2) : `${+value.toPrecision(2)}`;
 };
 

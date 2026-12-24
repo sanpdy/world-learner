@@ -58,6 +58,8 @@ export interface Detail {
   config: Config;
   world: { name: string; max_ticks: number | null; groups: Record<string, Group> } | null;
   provenance: Config;
+  /** Whether the world still has the rules that this Run learned. */
+  code: "installed" | "same" | "changed" | "gone";
   events: { kind: string; time: string; step: number; error?: string }[];
   checkpoints: number[];
   evaluations: Evaluation[];
@@ -68,6 +70,37 @@ export interface Metrics {
   steps: number[];
   series: Record<string, (number | null)[]>;
 }
+
+export interface World {
+  /** Only worlds in a folder have one. The others came with WorldLearner. */
+  folder?: string;
+  config: Config;
+  error?: string;
+}
+
+export interface Problem {
+  tick: number | null;
+  where: string;
+  message: string;
+  fix: string;
+}
+
+/** How a world plays at this moment. While its code has a mistake, only `problems` is there. */
+export interface Preview {
+  number: number;
+  checked?: boolean;
+  problems: Problem[];
+  endings?: number;
+  /** The settings of the world before any changes that are only being tried. */
+  defaults?: Config;
+  world?: NonNullable<Detail["world"]>;
+  player?: { run: string | null; name: string; step: number; misfit: string };
+  earned?: Record<string, Record<string, number>>;
+  replay?: string | null;
+}
+
+/** The world that `wl dev` was started with. */
+export const firstWorld = new URLSearchParams(location.search).get("world");
 
 const given = location.hash.slice(1);
 if (given) {

@@ -1,8 +1,8 @@
 """Training, forking and evaluating Runs."""
 
 import dataclasses
-import importlib.util
 import secrets
+import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Any
 import torch
 from torch.nn import ModuleDict
 
-from worldlearner.core import Discrete, EnvSpec, build, make, seeds
+from worldlearner.core import Discrete, EnvSpec, build, complete, find, make, seeds
 from worldlearner.learn import PPO, PPOConfig, make_policies, play, policies_by_group
 from worldlearner.scene import Recording, SceneSource, scene_of
 
@@ -26,7 +26,7 @@ SAMPLE = "sample"
 @dataclasses.dataclass(frozen=True)
 class Environment:
     name: str
-    """`package.module:function`, marked with `@environment`."""
+    """A world folder, or `package.module:function` marked with `@environment`."""
     worlds: int = 8
     settings: dict[str, Any] = dataclasses.field(default_factory=dict[str, Any])
 
@@ -52,31 +52,94 @@ class Training:
             raise ValueError("steps, checkpoint_every and environment.worlds must be at least 1")
 
 
-def new(root: Path, name: str, config: Mapping[str, Any], seed: int) -> Run:
-    """Record a Run that is ready to train. Settings that do not fit are refused here."""
-    training = build(Training, config)
-    return create(root, name, dataclasses.asdict(training), seed=seed, source=_source(training))
+def new(
+    root: Path, name: str, config: Mapping[str, Any], seed: int, within: Path | None = None
+) -> Run:
+    """Record a Run that is ready to train. Settings that do not fit are refused here.
+
+    World folders are looked for in `within`, by default the current folder.
+    """
+    within = within or Path.cwd()
+    training = _completed(config, within)
+    settings = dataclasses.asdict(training)
+    source, code = _code(training, within)
+    return create(root, name, settings, seed=seed, source=source, code=code)
 
 
-def fork(run: Run, checkpoint: Checkpoint, name: str, config: Mapping[str, Any], seed: int) -> Run:
-    """Record a Run that continues with the policy of `checkpoint` under changed settings."""
-    training = build(Training, config)
+def fork(
+    run: Run,
+    checkpoint: Checkpoint,
+    name: str,
+    config: Mapping[str, Any],
+    seed: int,
+    within: Path | None = None,
+) -> Run:
+    """Record a Run that continues with the policy of `checkpoint` under changed settings.
+
+    The rules are those that the world folder in `within` has now. Only if it is gone are they the
+    ones that `run` was made with.
+    """
+    within = within or Path.cwd()
+    if run.code and not (within / str(run.config["environment"]["name"])).is_dir():
+        within = run.code
+    training = _completed(config, within)
+    if misfit := unfit(run, checkpoint, training, within):
+        raise ValueError(f"the policy does not fit any more: {misfit}. Start a new Run instead")
+    source, code = _code(training, within)
     return create(
         run.folder.parent,
         name,
         dataclasses.asdict(training),
         seed=seed,
-        source=_source(training),
         start=(run, checkpoint),
+        source=source,
+        code=code,
     )
 
 
-def _source(training: Training) -> Path:
-    """The folder with the code of the environment."""
-    found = importlib.util.find_spec(training.environment.name.partition(":")[0])
-    if found is None or found.origin is None:
-        raise LookupError(f"cannot find {training.environment.name}")
-    return Path(found.origin).parent
+def _completed(config: Mapping[str, Any], within: Path) -> Training:
+    """The settings with every default filled in, also those of the world."""
+    training = build(Training, config)
+    place = training.environment
+    settings = complete(find(place.name, within), place.settings)
+    return dataclasses.replace(training, environment=dataclasses.replace(place, settings=settings))
+
+
+def _code(training: Training, within: Path) -> tuple[Path, Path | None]:
+    """Where the code of the environment is, and the folder to copy if it is a world folder."""
+    module, colon, _ = training.environment.name.partition(":")
+    if not colon:
+        return within / module, within / module
+    return Path(sys.modules[module].__file__ or ".").parent, None
+
+
+def unfit(run: Run, checkpoint: Checkpoint, training: Training, within: Path) -> str:
+    """Why a policy cannot play a world as `within` defines it now, or "" if it can."""
+    place = training.environment
+    env = make(place.name, 1, place.settings, within)
+    try:
+        now, before = described(env.spec)["groups"], (run.world or {}).get("groups", {})
+        policies = make_policies(env.spec, training.ppo).state_dict()
+    finally:
+        env.close()
+    if before and set(now) != set(before):
+        return f"the groups were {', '.join(before)} and are {', '.join(now)}"
+    for group in before:
+        for part in ("observation", "action"):
+            was = {k: _essence(v) for k, v in before[group][part].items()}
+            has = {k: _essence(v) for k, v in now[group][part].items()}
+            # The order counts too, because the network only sees one long row of numbers.
+            if list(was.items()) != list(has.items()):
+                return f"the {part} of {group} was {was} and is {has}"
+    saved = checkpoint.load().policy
+    if {k: v.shape for k, v in saved.items()} != {k: v.shape for k, v in policies.items()}:
+        return "the network has another size"
+    return ""
+
+
+def _essence(part: Mapping[str, Any]) -> Any:
+    """What a policy depends on in a described observation or action."""
+    return part.get("options") or part.get("shape") or part.get("size") or 1
 
 
 def train(
@@ -95,8 +158,8 @@ def train(
         if run.parent and writer.start is None:
             raise Damaged(f"{run.id} is a Fork, and the policy it started from is damaged")
         place = training.environment
-        env = make(place.name, place.worlds, place.settings)
-        writer.world(_described(env.spec))
+        env = make(place.name, place.worlds, place.settings, run.code)
+        writer.world(described(env.spec))
         try:
             learner = PPO(
                 env,
@@ -138,7 +201,7 @@ def train(
     return Status.FINISHED
 
 
-def _described(spec: EnvSpec) -> dict[str, Any]:
+def described(spec: EnvSpec) -> dict[str, Any]:
     """The parts of a specification that help a person, as plain values."""
     groups: dict[str, Any] = {}
     for name, group in spec.groups.items():
@@ -176,7 +239,7 @@ def evaluate(
     The first `record` episodes are kept as replays.
     """
     training = build(Training, run.config)
-    env = make(training.environment.name, episodes, training.environment.settings)
+    env = make(training.environment.name, episodes, training.environment.settings, run.code)
     try:
         policies = make_policies(env.spec, training.ppo)
         policies.load_state_dict(checkpoint.load().policy)
@@ -218,7 +281,7 @@ class _Sampler:
         self._env = self._source = None
         if training.sample_ticks > 0:
             place = training.environment
-            self._env = make(place.name, 1, place.settings)
+            self._env = make(place.name, 1, place.settings, run.code)
             self._source = scene_of(self._env)
 
     def record(self, step: int, policies: ModuleDict) -> None:

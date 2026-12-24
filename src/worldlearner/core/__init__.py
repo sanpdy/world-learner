@@ -5,7 +5,7 @@ from .config import BadConfig, build
 from .conformance import Problem, Report, check_dense, check_events
 from .dense import DenseEnv, Outcome, Ready, Step
 from .events import Decision, EventEnv, Events, Life, Refusal, Reply, Resolution, Result
-from .registry import environment, make
+from .registry import blame, complete, environment, find, forget, make
 from .seeds import seeds
 from .spec import EMPTY, Continuous, Discrete, EnvSpec, Field, GroupSpec, Tensors
 
@@ -35,10 +35,14 @@ __all__ = [
     "SingleStep",
     "Step",
     "Tensors",
+    "blame",
     "build",
     "check_dense",
     "check_events",
+    "complete",
     "environment",
+    "find",
+    "forget",
     "make",
     "seeds",
 ]

@@ -3,12 +3,12 @@
  * window of its own. Training runs in separate processes, so closing the window does not end it.
  *
  * engine.json, beside the program, says which Python has WorldLearner and where the Runs are:
- *     {"python": "path/to/python.exe", "runs": "path/to/runs"}
- * Paths are relative to that file.
+ *     {"python": "path/to/python.exe", "runs": "path/to/runs", "worlds": "path/to/worlds"}
+ * Paths are relative to that file. Without "worlds", they are made beside the folder of Runs.
  */
 
 const { spawn } = require("node:child_process");
-const { existsSync, readFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const { app, BrowserWindow, dialog, session, shell } = require("electron");
 
@@ -20,16 +20,18 @@ function engine() {
   const beside = path.dirname(app.isPackaged ? process.execPath : __dirname);
   const file = process.env.WORLDLEARNER_ENGINE ?? path.join(beside, "engine.json");
   if (!existsSync(file)) throw new Error(`${file} is missing. It says where Python and the Runs are.`);
-  const { python, runs } = JSON.parse(readFileSync(file, "utf8"));
+  const { python, runs, worlds = path.join(runs, "..") } = JSON.parse(readFileSync(file, "utf8"));
   const from = (place) => path.resolve(path.dirname(file), place);
   if (!existsSync(from(python))) throw new Error(`There is no Python at ${from(python)}, which ${file} names.`);
-  return { python: from(python), runs: from(runs) };
+  mkdirSync(from(worlds), { recursive: true });
+  return { python: from(python), runs: from(runs), worlds: from(worlds) };
 }
 
 /** Start the server and return its address, which carries the session token. */
 function start() {
-  const { python, runs } = engine();
+  const { python, runs, worlds } = engine();
   server = spawn(python, ["-m", "worldlearner", "studio", "--no-browser", `--root=${runs}`], {
+    cwd: worlds,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

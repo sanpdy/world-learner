@@ -4,12 +4,13 @@ Train AI agents in simulated worlds, and watch them learn.
 
 WorldLearner is a reinforcement learning framework in Python with its own desktop Studio. Start a training, drag along the timeline to see how the agent played at any point, change a setting, and branch off from there.
 
-![The Studio training an agent to balance a pole, with the simulation in the middle, settings on the right and learning curves below](.github/studio.png)
+![The Studio: a runner collecting gems on ledges in the middle, runs on the left, settings on the right and learning curves below](.github/studio.png)
 
-> **Early development.** The training engine and the Studio work, and CartPole is the first world. Tools for making your own worlds come next.
+> **Early development.** You can train agents and make your own 2D worlds today. 3D worlds and agents that play against each other come next.
 
 ## What it does
 
+- **Make your own worlds.** Start from a small game that already trains. Edit its rules, and the Studio plays it again each time you save.
 - **Watch learning happen.** Every checkpoint comes with a recorded episode you can play, pause and step through.
 - **Branch and compare.** Fork any checkpoint with new settings and see both learning curves side by side.
 - **Measure fairly.** Evaluations use starting positions that were never used in training, the same ones for every checkpoint.
@@ -33,13 +34,26 @@ The Studio opens in your browser. Press **Start Run**, and the agent appears wit
 
 With an NVIDIA GPU, use `--extra cuda` instead of `--extra cpu`. CartPole is so small that it trains faster on the CPU.
 
+## Make a world
+
+```sh
+uv run wl new my_world
+uv run wl dev my_world
+```
+
+This makes a small game, a runner who collects gems and avoids falling rocks, and opens it in the Studio. Everything about it is in one file, `my_world/world.py`: what the agent sees, what it can do, the rules and the rewards. Save a change and the game plays again within a second or so. If something is wrong, the Studio says what, and usually how to fix it.
+
+Press **Start Run** to teach the agent. It learns to collect gems in about a minute.
+
 ## Command line
 
 Everything in the Studio also works from a terminal:
 
 | Command | What it does |
 | --- | --- |
-| `uv run wl train cartpole` | Train a new run |
+| `uv run wl new my_world` | Make a new world |
+| `uv run wl check my_world` | Look for mistakes in it |
+| `uv run wl train my_world` | Train a new run, also with `cartpole` |
 | `uv run wl runs` | List your runs |
 | `uv run wl evaluate last` | Measure the newest run over 100 episodes |
 | `uv run wl fork last --set ppo.rate=0.0005` | Branch off with a changed setting |
@@ -53,6 +67,7 @@ Add `--help` to any command for its options.
 | Folder | Contents |
 | --- | --- |
 | `src/worldlearner/core` | What a world must provide, and the checks for it |
+| `src/worldlearner/kit` | Building blocks and templates for new worlds |
 | `src/worldlearner/learn` | The learning algorithm (PPO) |
 | `src/worldlearner/runs` | Runs, checkpoints and evaluations |
 | `src/worldlearner/scene` | What a world shows, and replays |

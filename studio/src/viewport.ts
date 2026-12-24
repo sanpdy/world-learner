@@ -5,6 +5,8 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { Frame, Replay, Shape } from "./replay";
 
 const COLORS = ["#8b8280", "#d8cfca", "#c2455c", "#5b8fbf", "#c4912f", "#7d9a6c"];
+/** Seconds that a ring marks something that happened. */
+const MARK = 0.45;
 /** Seconds to rest on the last frame before starting again. */
 const REST = 0.8;
 
@@ -65,9 +67,16 @@ export class Viewport {
   private readonly watcher: ResizeObserver;
   private parts: Part[] = [];
   private replay: Replay | null = null;
+  private marks: { time: number; at: T.Vector3 }[] = [];
+  private readonly rings = Array.from({ length: 6 }, () => {
+    const material = new T.MeshBasicMaterial({ color: "#f0c56a", transparent: true, depthTest: false });
+    return new T.Mesh(new T.RingGeometry(0.88, 1, 48), material);
+  });
   /** Seconds of simulated time since the first frame. */
   private time = 0;
   private request = 0;
+  /** The longest side of the scene. */
+  private size = 1;
   private last = 0;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -82,7 +91,7 @@ export class Viewport {
     this.stage.add(new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6), this.light, this.light.target);
     this.floor = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshLambertMaterial({ map: tiles() }));
     this.floor.receiveShadow = true;
-    this.stage.add(this.floor);
+    this.stage.add(this.floor, ...this.rings);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener("change", () => this.wake());
     this.watcher = new ResizeObserver(() => this.resize());
@@ -107,6 +116,7 @@ export class Viewport {
       mesh.dispose();
     }
     this.parts = [];
+    this.marks = replay ? marksOf(replay) : [];
     if (replay) {
       const room = Math.max(...replay.frames.map((frame) => frame.entity.length));
       replay.scene.kinds.forEach((kind, index) => {
@@ -139,6 +149,7 @@ export class Viewport {
     this.controls.target.copy(middle);
     this.controls.update();
     const reach = Math.max(size.x, size.y, size.z);
+    this.size = reach;
     this.floor.position.set(middle.x, middle.y, low[2] - 0.011);
     this.floor.scale.setScalar(reach * 40);
     // Tiles of 1, 2, 5, 10, ... units, so that a scene is some ten of them wide whatever its size.
@@ -249,8 +260,32 @@ export class Viewport {
       mesh.count = used[k]!;
       mesh.instanceMatrix.needsUpdate = true;
     });
+    const recent = this.marks.filter(({ time }) => this.time >= time && this.time < time + MARK);
+    this.rings.forEach((ring, k) => {
+      const mark = recent[k];
+      ring.visible = !!mark;
+      if (!mark) return;
+      const age = (this.time - mark.time) / MARK;
+      ring.position.copy(mark.at);
+      ring.quaternion.copy(this.camera.quaternion);
+      ring.scale.setScalar(this.size * (0.03 + 0.07 * Math.sqrt(age)));
+      ring.material.opacity = 1 - age;
+    });
     return a;
   }
+}
+
+/** Where and when something happened to an entity, at the middle of its first shape. */
+function marksOf({ frames, events, scene }: Replay): { time: number; at: T.Vector3 }[] {
+  const byTick = new Map(frames.map((frame) => [frame.tick, frame]));
+  return events.flatMap(({ tick, who }) => {
+    const frame = byTick.get(tick);
+    const i = frame ? frame.entity.indexOf(who) : -1;
+    if (!frame || i < 0) return [];
+    const middle = scene.kinds[frame.kind[i]!]?.shapes[0]?.[2] ?? [0, 0, 0];
+    const at = new T.Vector3().fromArray(frame.position, i * 3).add(new T.Vector3().fromArray(middle));
+    return [{ time: (tick - frames[0]!.tick) * scene.seconds_per_tick, at }];
+  });
 }
 
 const P = new T.Vector3();

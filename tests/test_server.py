@@ -38,7 +38,9 @@ class Api:
 
 def _client(root: Path) -> TestClient:
     return TestClient(
-        make_app(root, TOKEN), base_url=HERE, headers={"Authorization": f"Bearer {TOKEN}"}
+        make_app(root / "runs", TOKEN, within=root),
+        base_url=HERE,
+        headers={"Authorization": f"Bearer {TOKEN}"},
     )
 
 
@@ -132,6 +134,30 @@ def test_names_cannot_leave_the_folder_of_runs(tmp_path: Path) -> None:
         answer = api.get(path)
         assert answer.status_code == 404
         assert "secret" not in answer.text.replace("..%2Fsecret", "").replace("../secret", "")
+
+
+def test_a_world_is_made_and_shown(tmp_path: Path) -> None:
+    api = Api(tmp_path)
+    assert "tick-2d" in api.get("/api/worlds").json()["templates"]
+    new = {"name": "game", "template": "tick-2d"}
+    made = api.post("/api/worlds", json=new).json()
+    assert Path(made["folder"]) == tmp_path / "game"
+    assert api.post("/api/worlds", json=new).status_code == 409
+    assert api.post("/api/worlds", json={**new, "name": "../x"}).status_code == 400
+    assert api.post("/api/worlds", json={**new, "template": "x", "name": "y"}).status_code == 404
+    assert api.post("/api/worlds/..%2Fgame/preview", json={}).status_code in (404, 405)
+
+    changes = {"steps": 256, "environment.worlds": 4, "sample_ticks": 10}
+    given = {"preset": "game", "seed": 0, "changes": changes}
+    run = api.post("/api/runs", json=given).json()["id"]
+    wait_for(lambda: api.get(f"/api/runs/{run}").json()["status"] == "finished")
+    assert api.get(f"/api/runs/{run}").json()["code"] == "same"
+    (tmp_path / "game" / "training.json").write_text("{")
+    listed = api.get("/api/worlds").json()["worlds"]["game"]
+    assert "training.json" in listed["error"]
+    with (tmp_path / "game" / "world.py").open("a") as code:
+        code.write("# more")
+    assert api.get(f"/api/runs/{run}").json()["code"] == "changed"
 
 
 def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:

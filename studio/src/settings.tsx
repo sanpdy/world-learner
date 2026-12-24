@@ -45,7 +45,7 @@ export function Settings({ original, changes, onChange }: Props) {
     ppo: "Learning (PPO)",
     reward_weights: "Reward weights",
   };
-  const first = ["reward_weights", "run", "ppo", "environment"];
+  const first = ["reward_weights", "environment", "run", "ppo"];
   const ordered = [...groups].sort(([a], [b]) => first.indexOf(a) - first.indexOf(b));
   return ordered.map(([group, names]) => (
     <section key={group}>
@@ -60,7 +60,7 @@ export function Settings({ original, changes, onChange }: Props) {
         const value = changed ? changes[name]! : original[name]!;
         return (
           <label key={name} className={changed ? "setting changed" : "setting"} title={name}>
-            <span>{name.slice(name.indexOf(".") + 1).replaceAll("_", " ")}</span>
+            <span>{name.replace(/^\w+\.(settings\.)?/, "").replaceAll("_", " ")}</span>
             {typeof original[name] === "boolean" ? (
               <input type="checkbox" checked={value === true} onChange={(e) => set(String(e.target.checked))} />
             ) : (

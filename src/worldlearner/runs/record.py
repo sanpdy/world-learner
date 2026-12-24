@@ -5,6 +5,7 @@
       config.json       the complete settings; never changes
       provenance.json   source, packages and machine; never changes
       world.json        who acts, what they see and what is rewarded
+      source/           the folder of the world, as it was when the Run was made, if it has one
       stop              there while somebody wants the Run to stop
       changes.patch     source changes that were not committed, if there were any
       events.jsonl      when each attempt started and how it ended
@@ -101,6 +102,12 @@ class Run:
         """What the environment said about itself, once the Run has started."""
         path = self.folder / "world.json"
         return files.read_json(path) if path.exists() else None
+
+    @property
+    def code(self) -> Path | None:
+        """The folder with the copied folder of the world. Without one, the world is installed."""
+        path = self.folder / "source"
+        return path if path.is_dir() else None
 
     def events(self) -> list[dict[str, Any]]:
         return list(files.read_log(self.folder / "events.jsonl"))
@@ -206,9 +213,14 @@ def create(
     *,
     seed: int,
     source: Path,
+    code: Path | None = None,
     start: tuple[Run, Checkpoint] | None = None,
 ) -> Run:
     """Record a new Run. `source` is any path inside the code that defines its world.
+
+    `code` is the folder of a world to copy into the Run. So the Run can be continued and measured
+    under the rules it learned, however the world is changed later. This also means that working
+    with a Run that somebody else made runs their code.
 
     With `start` it is a Fork: its first Checkpoint is a copy of the policy in that one, so it never
     needs its parent again. The optimizer is not copied, because it was tuned to another task.
@@ -240,6 +252,11 @@ def create(
     for file, text in texts.items():
         (partial / file).write_bytes(text)
         files.sync(partial / file)
+    if code:
+        ignored = shutil.ignore_patterns("__pycache__", ".*", "runs")
+        shutil.copytree(code, partial / "source" / code.name, ignore=ignored)
+        for path in (partial / "source").rglob("*"):
+            files.sync_folder(path) if path.is_dir() else files.sync(path)
     if start:
         policy = start[1].load().policy
         checkpoints.save(partial / "checkpoints", 0, policy, {}, {"step": 0})

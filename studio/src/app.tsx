@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { get, post, type Config, type Detail, type Entry, type Json, type Status } from "./api";
+import { firstWorld, get, post, type Config, type Detail, type Entry, type Preview, type Status, type World } from "./api";
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
-import { useReplay, useServer, type Known } from "./data";
+import { usePreview, useReplay, useServer, type Known } from "./data";
 import type { Frame, Replay } from "./replay";
 import { flatten, Settings, type Flat } from "./settings";
 import { Viewport } from "./viewport";
@@ -40,6 +40,7 @@ function useKept<T>(name: string, initial: T) {
 
 export function App() {
   const [mode, setMode] = useKept<Mode>("mode", "Train");
+  useEffect(() => void (firstWorld && setMode("Build")), [setMode]);
   const [chosen, setChosen] = useKept<string | null>("run", null);
   const [compared, setCompared] = useState<string[]>([]);
   /** The step that is watched, or null to follow the newest Checkpoint. */
@@ -49,11 +50,12 @@ export function App() {
   const [speed, setSpeed] = useKept("speed", 1);
   const [loop, setLoop] = useKept("loop", true);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
-  const [window_, setWindow] = useState<"palette" | "keys" | null>(null);
+  const [window_, setWindow] = useState<"palette" | "keys" | "world" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [changes, setChanges] = useState<Flat>({});
-  const [presets, setPresets] = useState<Record<string, Config>>({});
+  const [worlds, setWorlds] = useState<Record<string, World>>({});
+  const [templates, setTemplates] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<{ preset: string; name: string; seed: number; changes: Flat }>({
     preset: "",
     name: "",
@@ -62,19 +64,21 @@ export function App() {
   });
 
   const [selected, setSelected] = useState<string | null>(chosen);
-  const server = useServer([...new Set([...(selected ? [selected] : []), ...compared])]);
+  const server = useServer([...new Set([...(selected ? [selected] : []), ...compared])], mode);
   const { runs, jobs, known } = server;
   const view = useRef<Viewport | null>(null);
 
   useEffect(() => {
-    get<Record<string, Config>>("/presets").then(
+    get<{ worlds: Record<string, World>; templates: Record<string, string> }>("/worlds").then(
       (found) => {
-        setPresets(found);
-        setDraft((d) => ({ ...d, preset: d.preset || Object.keys(found)[0]! }));
+        setWorlds(found.worlds);
+        setTemplates(found.templates);
+        const first = firstWorld ?? Object.keys(found.worlds)[0]!;
+        setDraft((d) => ({ ...d, preset: d.preset || first }));
       },
       (error: Error) => setNotice({ text: error.message, bad: true }),
     );
-  }, []);
+  }, [mode]); // training.json may have been edited since
 
   useEffect(() => {
     if (runs && !runs.some((run) => run.id === selected)) setSelected(runs[0]?.id ?? null);
@@ -93,7 +97,18 @@ export function App() {
   const samples = useMemo(() => run?.replays.filter((r) => r.label === "sample") ?? [], [run]);
   const watched = step ?? samples.at(-1)?.step ?? run?.checkpoints.at(-1) ?? null;
   const file = picked ?? samples.find((r) => r.step === watched)?.name ?? null;
-  const { replay, error: unreadable } = useReplay(run ? selected : null, file);
+  const world = worlds[draft.preset];
+  const building = mode === "Build" && world?.folder ? draft.preset : null;
+  const tried = useMemo(() => {
+    const prefix = "environment.settings.";
+    const changed = Object.entries(draft.changes).filter(([name]) => name.startsWith(prefix));
+    return Object.fromEntries(changed.map(([name, value]) => [name.slice(prefix.length), value]));
+  }, [draft.changes]);
+  const preview = usePreview(building, tried);
+  const played = useRef<Record<string, string>>({});
+  if (building && preview?.replay) played.current[building] = `/worlds/${building}/preview/${preview.replay}`;
+  const recorded = run && file ? `/runs/${selected}/replays/${file}` : null;
+  const { replay, error: unreadable } = useReplay(building ? (played.current[building] ?? null) : recorded);
 
   /** Go to the Checkpoint nearest to a step. */
   const goTo = (target: number) => {
@@ -131,6 +146,14 @@ export function App() {
     act("Starting the Run", () =>
       open(post("/runs", { preset: draft.preset, name: draft.name, seed: draft.seed, changes: draft.changes })),
     );
+  const create = (name: string, template: string) =>
+    act(`Making the world ${name}`, async () => {
+      const made = await post<World>("/worlds", { name, template });
+      setWorlds((before) => ({ ...before, [name]: made }));
+      setDraft({ preset: name, name: "", seed: 0, changes: {} });
+      setMode("Build");
+      setWindow(null);
+    });
   const fork = () =>
     run &&
     watched !== null &&
@@ -150,6 +173,13 @@ export function App() {
     if (frame.current) view.current?.seek(frame.current.tick + by);
   };
   const commands: Command[] = [
+    { menu: "World", label: "New world", keys: "W", run: () => setWindow("world") },
+    {
+      menu: "World",
+      label: "Copy the path of its code",
+      enabled: !!world?.folder,
+      run: () => void navigator.clipboard.writeText(world!.folder!),
+    },
     { menu: "Run", label: "New Run", keys: "N", run: () => setMode("Build") },
     { menu: "Run", label: "Stop", enabled: running && !busy, apart: true, run: () => void stop() },
     { menu: "Run", label: "Resume", enabled: !!resumable && !busy, run: () => void resume() },
@@ -224,13 +254,13 @@ export function App() {
         )}
         <Stage
           replay={replay}
-          hint={hint(run, runs, watched)}
-          caption={caption(run, watched, picked)}
+          hint={building ? "Playing the world for the first time" : hint(run, runs, watched)}
+          caption={building ? playedBy(building, preview) : caption(run, watched, picked)}
           {...{ playing, speed, loop, setPlaying, view, frame }}
         />
         {panels.right &&
           (mode === "Build" ? (
-            <Build presets={presets} draft={draft} setDraft={setDraft} busy={busy} onStart={() => void start()} />
+            <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={() => void start()} onNew={() => setWindow("world")} />
           ) : (
             <Inspector
               {...{ run, mode, watched, config, changes, setChanges, busy }}
@@ -245,8 +275,9 @@ export function App() {
           ))}
         <section className="bottom">
           <Timeline
-            run={run}
-            watched={watched}
+            run={building ? undefined : run}
+            watched={building ? null : watched}
+            none={building ? "The world as it is now" : "No Checkpoint"}
             following={step === null && !picked}
             playing={playing}
             speed={speed}
@@ -257,7 +288,8 @@ export function App() {
           />
           {panels.lower && (
             <div className="lower" role="tabpanel" aria-label={mode}>
-              {mode === "Build" && <World run={run} />}
+              {mode === "Build" &&
+                (building ? <World world={preview?.world} preview={preview} /> : <World world={run?.world} weights={run?.config.reward_weights as Config} />)}
               {mode === "Train" && <Curves known={everything} watched={watched} onStep={goTo} />}
               {mode === "Evaluate" && (
                 <Results
@@ -287,6 +319,9 @@ export function App() {
         <span id="cost" />
       </footer>
       {window_ === "palette" && <Palette commands={commands} onClose={() => setWindow(null)} />}
+      {window_ === "world" && (
+        <NewWorld templates={templates} busy={busy} trouble={notice?.bad ? notice.text : null} onCreate={(name, template) => void create(name, template)} onClose={() => setWindow(null)} />
+      )}
       {window_ === "keys" && (
         <Dialog label="Keyboard shortcuts" onClose={() => setWindow(null)}>
           <h2>Keyboard shortcuts</h2>
@@ -311,6 +346,14 @@ function runSettings(run: Detail): Flat {
     for (const term of group.reward_terms) weights[`reward_weights.${term}`] = 1;
   const { environment, ...rest } = run.config as { environment: Config } & Config;
   return { ...weights, ...flatten(rest), ...flatten({ environment }) };
+}
+
+function playedBy(world: string, preview: Preview | null): string {
+  const player = preview?.player;
+  if (preview?.problems.length && !player) return `${world}, the last version that worked`;
+  if (!player) return world;
+  if (player.run) return `${world} as it is now, played by ${player.name} from step ${whole(player.step)}`;
+  return `${world} as it is now, played at random`;
 }
 
 function hint(run: Detail | undefined, runs: Entry[] | null, watched: number | null): string {
@@ -413,7 +456,7 @@ function Stage(props: {
       const scene = now.current?.scene;
       if (hud.current)
         hud.current.textContent =
-          shown && scene ? `tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
+          shown && scene ? `${scene.numbers.map(([name], i) => `${name} ${+shown.numbers[i]!.toFixed(2)}, `).join("")}tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
       const place = document.getElementById("cost");
       if (place) place.textContent = `drawn in ${cost.toFixed(1)} ms`;
     };
@@ -458,6 +501,8 @@ function Stage(props: {
 function Timeline(props: {
   run: Detail | undefined;
   watched: number | null;
+  /** What to say when nothing is watched. */
+  none: string;
   following: boolean;
   playing: boolean;
   speed: number;
@@ -497,7 +542,7 @@ function Timeline(props: {
           }}
         />
       </div>
-      <span className="at">{watched === null ? "No Checkpoint" : `Checkpoint ${whole(watched)}`}</span>
+      <span className="at">{watched === null ? props.none : `Checkpoint ${whole(watched)}`}</span>
       {run?.status === "running" && (
         <button aria-pressed={props.following} onClick={props.onFollow}>
           Follow newest
@@ -663,10 +708,23 @@ function Watching(props: {
   );
 }
 
-function World({ run }: { run: Detail | undefined }) {
-  const groups = Object.entries(run?.world?.groups ?? {});
-  if (!groups.length) return <p className="note">What agents see, do and are rewarded for appears here once a Run has started.</p>;
-  return groups.map(([name, group]) => (
+/** What a world is made of. With a preview also what is wrong with it. */
+function World({ world, preview, weights }: { world: Detail["world"] | undefined; preview?: Preview | null; weights?: Config }) {
+  const groups = Object.entries(world?.groups ?? {});
+  const troubles = preview?.problems.length ? (
+    <div className="problems" role="alert">
+      <h2>{preview.problems.length === 1 ? "1 problem" : `${preview.problems.length} problems`}</h2>
+      {preview.problems.map((p) => (
+        <p key={p.where + p.message}>
+          <b>⚠ {[p.tick !== null && `tick ${p.tick}`, p.where].filter(Boolean).join(", ")}</b> {p.message}
+          {p.fix && <small> Likely fix: {p.fix}</small>}
+        </p>
+      ))}
+    </div>
+  ) : null;
+  if (!groups.length)
+    return troubles ?? <p className="note">What agents see, do and are rewarded for appears here once {preview === undefined ? "a Run has started" : "the world was played"}.</p>;
+  const tables = groups.map(([name, group]) => (
     <div className="columns" key={name}>
       <div>
         <h2>
@@ -695,23 +753,88 @@ function World({ run }: { run: Detail | undefined }) {
         {group.reward_terms.map((term) => (
           <div className="kv" key={term}>
             <span>{term}</span>
-            <span>counts {String((run!.config.reward_weights as Record<string, Json>)[term] ?? 1)}×</span>
+            <span>
+              {preview ? `${preview.earned?.[name]?.[term]?.toFixed(1) ?? "0.0"} in this episode` : `counts ${String(weights?.[term] ?? 1)}×`}
+            </span>
           </div>
         ))}
+        {preview?.player?.misfit && <p className="note">The trained policy does not fit any more: {preview.player.misfit}.</p>}
+        {preview?.checked && !preview.problems.length && (
+          <p className="note">✓ No problems found{preview.endings ? ` in ${preview.endings} finished episodes` : ", but no episode ended while checking"}.</p>
+        )}
       </div>
     </div>
   ));
+  return (
+    <>
+      {troubles}
+      {tables}
+    </>
+  );
+}
+
+function NewWorld(props: { templates: Record<string, string>; busy: boolean; trouble: string | null; onCreate: (name: string, template: string) => void; onClose: () => void }) {
+  const names = Object.keys(props.templates);
+  const [form, setForm] = useState({ name: "", template: names[0] ?? "" });
+  return (
+    <Dialog label="New world" onClose={props.onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          props.onCreate(form.name, form.template);
+        }}
+      >
+        <h2>New world</h2>
+        <label className="setting">
+          <span>name</span>
+          <input autoFocus required pattern="[a-z][a-z0-9_]*" title="Small letters, digits and _, starting with a letter" placeholder="my_world" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </label>
+        <label className="setting">
+          <span>start from</span>
+          <select value={form.template} onChange={(e) => setForm({ ...form, template: e.target.value })}>
+            {names.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <p className="note">{props.templates[form.template]}. It runs and trains right away, and its code is yours to change.</p>
+        {props.trouble && <p className="note">⚠ {props.trouble}</p>}
+        <div className="action">
+          <button className="primary" disabled={props.busy}>
+            Make it
+          </button>
+          <button type="button" onClick={props.onClose}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
 }
 
 function Build(props: {
-  presets: Record<string, Config>;
+  worlds: Record<string, World>;
+  preview: Preview | null;
+  onNew: () => void;
   draft: { preset: string; name: string; seed: number; changes: Flat };
   setDraft: (draft: { preset: string; name: string; seed: number; changes: Flat }) => void;
   busy: boolean;
   onStart: () => void;
 }) {
-  const { presets, draft, setDraft } = props;
-  const preset = presets[draft.preset];
+  const { worlds, preview, draft, setDraft } = props;
+  const world = worlds[draft.preset];
+  // While its code has a mistake, a world cannot say what its settings and rewards are.
+  const known = useRef<Record<string, Preview>>({});
+  if (preview?.defaults && preview.world) known.current[draft.preset] = preview;
+  const about = known.current[draft.preset];
+  const original = useMemo(() => {
+    const weights: Flat = {};
+    for (const group of Object.values(about?.world?.groups ?? {}))
+      for (const term of group.reward_terms) weights[`reward_weights.${term}`] = 1;
+    const own = flatten({ environment: { settings: about?.defaults ?? {} } });
+    const { "environment.name": _, ...saved } = flatten(world?.config ?? {});
+    return { ...weights, ...saved, ...own };
+  }, [world, about]);
   return (
     <form
       className="panel right"
@@ -722,8 +845,11 @@ function Build(props: {
       }}
     >
       <div className="action">
-        <button className="primary" disabled={props.busy || !preset}>
+        <button className="primary" disabled={props.busy || !world || !!world.error}>
           Start Run
+        </button>
+        <button type="button" onClick={props.onNew}>
+          New world
         </button>
       </div>
       <section>
@@ -731,7 +857,7 @@ function Build(props: {
         <label className="setting">
           <span>world</span>
           <select value={draft.preset} onChange={(e) => setDraft({ ...draft, preset: e.target.value, changes: {} })}>
-            {Object.keys(presets).map((name) => (
+            {Object.keys(worlds).map((name) => (
               <option key={name}>{name}</option>
             ))}
           </select>
@@ -745,7 +871,14 @@ function Build(props: {
           <input type="number" min={0} value={draft.seed} onChange={(e) => setDraft({ ...draft, seed: Math.max(0, Math.trunc(e.target.valueAsNumber || 0)) })} />
         </label>
       </section>
-      {preset && <Settings original={flatten(preset)} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
+      {world?.error && <p className="note">⚠ {world.error}</p>}
+      {world?.folder && (
+        <p className="note path" title={world.folder}>
+          Edit <span>{world.folder}</span>
+          {" and it plays again here when you save."}
+        </p>
+      )}
+      {world && <Settings original={original} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
     </form>
   );
 }
@@ -821,6 +954,7 @@ function Inspector(props: {
         {[
           ["status", run.status],
           ["world", run.world?.name ?? "starting"],
+          ...(run.code === "changed" ? [["rules", "edited since. A Fork learns the new ones"]] : []),
           ["seed", String(run.seed)],
           ["started", new Date(run.created).toLocaleString()],
           ...(run.parent ? [["forked from", `step ${whole(run.parent.step)}`]] : []),

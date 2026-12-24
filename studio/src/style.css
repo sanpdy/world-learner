@@ -109,6 +109,12 @@ input[type="range"]::-moz-range-thumb { width: 11px; height: 11px; border: 0; bo
 .columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 100%; }
 .columns > div { border-right: 1px solid var(--line); padding-bottom: 8px; }
 
+.problems { border-bottom: 1px solid var(--line); padding-bottom: 6px; user-select: text; }
+.problems p { margin: 0; padding: 3px 10px; max-width: 110ch; }
+.problems b { font-weight: 600; color: var(--gold); }
+.problems small { display: block; color: var(--dim); }
+.path span { color: var(--tx); overflow-wrap: anywhere; user-select: text; }
+
 .kv { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: center; min-height: var(--row); padding: 0 10px; }
 .kv > span:first-child { color: var(--dim); }
 .setting { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: center; height: 26px; padding: 0 10px; color: var(--dim); }
