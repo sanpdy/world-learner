@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --bg: #110f10; --p: #181516; --p2: #1f1b1c; --p3: #292425; --line: #2d2829;
-  --tx: #e9e4e2; --dim: #a39a98; --faint: #827876;
+  --tx: #e9e4e2; --dim: #a39a98; --faint: #8d8381;
   --red: #b3203c; --red2: #d8425e; --sel: #4a1a26; --gold: #d9a441;
   --left: 224px; --right: 292px; --lower: 236px; --row: 24px;
 }
