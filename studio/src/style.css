@@ -20,7 +20,12 @@ button:disabled { color: var(--faint); cursor: default; background: none; }
 kbd { font: inherit; font-size: 11px; color: var(--faint); }
 small { font-size: inherit; color: var(--faint); }
 
-.top { display: flex; align-items: center; padding: 0 12px; background: var(--p); }
+.top {
+  display: flex; align-items: center; background: var(--p); -webkit-app-region: drag;
+  /* In the desktop application the window's own buttons sit at the right end. */
+  padding: 0 calc(12px + 100vw - env(titlebar-area-width, 100vw)) 0 12px;
+}
+.top :is(button, .menu) { -webkit-app-region: no-drag; }
 .mark { width: 18px; height: 18px; border-radius: 4px; background: var(--red); display: grid; place-items: center; margin-right: 8px; }
 .mark svg { width: 12px; }
 .crumb { margin-left: auto; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
