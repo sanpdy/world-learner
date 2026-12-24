@@ -1,0 +1,217 @@
+"""Proximal policy optimization (Schulman et al., 2017), for one or more groups of agents."""
+
+import dataclasses
+from collections.abc import Mapping
+from typing import Any, cast
+
+import torch
+from torch import Tensor, nn
+
+from worldlearner.core import DenseEnv, EnvSpec, seeds
+
+from .collector import Collector, Experience
+from .policy import ActorCritic
+
+
+@dataclasses.dataclass(frozen=True)
+class PPOConfig:
+    ticks: int = 32
+    """How long to play between updates."""
+    epochs: int = 10
+    batches: int = 4
+    """Gradient steps per epoch."""
+    rate: float = 3e-4
+    discount: float = 0.99
+    """Per tick."""
+    smoothing: float = 0.95
+    """Lambda of the advantage estimate, per decision."""
+    clip: float = 0.2
+    entropy: float = 0.0
+    critic: float = 0.5
+    max_gradient: float = 0.5
+    anneal: bool = True
+    """Lower the learning rate and the clip range in a straight line to 0."""
+    hidden: tuple[int, ...] = (64, 64)
+
+    def __post_init__(self) -> None:
+        if min(self.ticks, self.epochs, self.batches) < 1:
+            raise ValueError("ticks, epochs and batches must be at least 1")
+        if not (0 <= self.discount <= 1 and 0 <= self.smoothing <= 1):
+            raise ValueError("discount and smoothing must be between 0 and 1")
+        if self.rate <= 0 or self.clip <= 0:
+            raise ValueError("rate and clip must be above 0")
+
+
+def advantages(e: Experience, successor_value: Tensor, discount: float, smoothing: float) -> Tensor:
+    """Generalized advantage estimates at the ticks where an agent acted.
+
+    `successor_value` is read only where an agent was cut off. An agent that waits its turn passes
+    the reward it gets meanwhile, and the future, back to its last decision.
+    """
+    result = torch.zeros_like(e.value)
+    future, ahead = e.last_value, torch.zeros_like(e.last_value)
+    for t in reversed(range(len(e.value))):
+        cut = successor_value[t].where(e.truncated[t], future)
+        future = cut.masked_fill(e.terminated[t], 0)
+        ahead = ahead.masked_fill(e.terminated[t] | e.truncated[t], 0)
+        total = e.reward[t] + discount * future
+        result[t] = total - e.value[t] + discount * smoothing * ahead
+        # What happened in a failed world is unknown, so stop at the estimate from before it.
+        ahead = result[t].where(e.acted[t], discount * ahead).masked_fill(e.failed[t], 0)
+        future = e.value[t].where(e.acted[t] | e.failed[t], total)
+    return result
+
+
+def objective(
+    policy: ActorCritic, e: Experience, rows: Tensor, advantage: Tensor, clip: float, c: PPOConfig
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """The loss on the decisions `rows`, which index the flattened experience."""
+
+    def pick(values: Mapping[str, Tensor]) -> dict[str, Tensor]:
+        return {name: value.flatten(0, 2)[rows] for name, value in values.items()}
+
+    log_prob, entropy, value = policy.judge(
+        pick(e.observation), pick(e.mask) or None, pick(e.action)
+    )
+    gain = advantage.flatten()[rows]
+    target = gain + e.value.flatten()[rows]
+    if len(rows) > 1:
+        gain = (gain - gain.mean()) / (gain.std() + 1e-8)
+    change = log_prob - e.log_prob.flatten()[rows]
+    ratio = change.exp()
+    actor = -torch.min(ratio * gain, ratio.clamp(1 - clip, 1 + clip) * gain).mean()
+    critic = (value - target).square().mean()
+    spread = entropy.mean()
+    loss = actor + c.critic * critic - c.entropy * spread
+    with torch.no_grad():
+        report = {
+            "value_loss": critic.detach(),
+            "entropy": spread.detach(),
+            "policy_change": (ratio - 1 - change).mean(),
+            "clipped": ((ratio - 1).abs() > clip).float().mean(),
+        }
+    return loss, report
+
+
+class PPO:
+    """Learns one policy per group. All agents of a group share it."""
+
+    def __init__(
+        self,
+        env: DenseEnv,
+        config: PPOConfig,
+        *,
+        steps: int,
+        seed: int,
+        reward_weights: Mapping[str, float] | None = None,
+        device: torch.device | str | None = None,
+        attempt: int = 0,
+    ) -> None:
+        self.config, self.steps, self.step = config, steps, 0
+        """`step` counts the decisions learned from, by all agents together."""
+        self._device = torch.device(device or env.device)
+        weights = _weights(env.spec, reward_weights or {}, self._device)
+        with torch.random.fork_rng():
+            torch.manual_seed(int(seeds(seed, "network", 1)[0]))
+            self.policies = make_policies(env.spec, config).to(self._device)
+        self._random = torch.Generator(self._device)
+        self._random.manual_seed(int(seeds(seed, "actions", 1, attempt)[0]))
+        self._optimizer = torch.optim.Adam(self.policies.parameters(), lr=config.rate, eps=1e-5)
+        self._collector = Collector(
+            env,
+            policies_by_group(self.policies),
+            weights,
+            config.ticks,
+            seeds(seed, "worlds", env.num_worlds, attempt),
+            self._random,
+        )
+
+    def advance(self) -> dict[str, float]:
+        """Play for a while, learn from it, and report."""
+        left = max(0.0, 1 - self.step / self.steps) if self.config.anneal else 1.0
+        for group in self._optimizer.param_groups:
+            group["lr"] = self.config.rate * left
+        report: dict[str, float] = {}
+        # Decisions of different groups are learned from separately: they have separate policies.
+        for name, experience in self._collector.collect().items():
+            policy = policies_by_group(self.policies)[name]
+            rows = experience.acted.flatten().nonzero()[:, 0]
+            self.step += len(rows)
+            for key, value in self._collector.tallies[name].take().items():
+                report[f"{name}/{key}"] = value
+            if len(rows):
+                learned = self._learn(policy, experience, rows, self.config.clip * left)
+                report |= {f"{name}/{key}": value for key, value in learned.items()}
+        report["failed_worlds"] = float(self._collector.failures)
+        self._collector.failures.zero_()
+        return report
+
+    def _learn(
+        self, policy: ActorCritic, e: Experience, rows: Tensor, clip: float
+    ) -> dict[str, float]:
+        advantage = advantages(
+            e, _after_cuts(policy, e), self.config.discount, self.config.smoothing
+        )
+        reports: list[dict[str, Tensor]] = []
+        for _ in range(self.config.epochs):
+            order = torch.randperm(len(rows), generator=self._random, device=self._device)
+            for batch in rows[order].chunk(self.config.batches):
+                loss, report = objective(policy, e, batch, advantage, clip, self.config)
+                self._optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(policy.parameters(), self.config.max_gradient)
+                self._optimizer.step()
+                reports.append(report)
+        names = list(reports[0])
+        means = torch.stack([torch.stack([r[name] for name in names]) for r in reports]).mean(0)
+        return dict(zip(names, cast("list[float]", means.tolist()), strict=True))
+
+    def saved(self) -> tuple[dict[str, Tensor], dict[str, Tensor], dict[str, Any]]:
+        """The policy, the rest that training needs, and plain values."""
+        resume = {
+            f"optimizer.{index}.{name}": value
+            for index, values in self._optimizer.state_dict()["state"].items()
+            for name, value in values.items()
+        }
+        return self.policies.state_dict(), resume, {"step": self.step}
+
+    def restore(
+        self, policy: Mapping[str, Tensor], resume: Mapping[str, Tensor], state: Mapping[str, Any]
+    ) -> None:
+        """Go on from what `saved` returned. The worlds start new episodes."""
+        self.policies.load_state_dict(policy)
+        self.step = int(state["step"])
+        groups = self._optimizer.state_dict()["param_groups"]
+        kept: dict[int, dict[str, Tensor]] = {}
+        for key, value in resume.items():
+            _, index, name = key.split(".")
+            kept.setdefault(int(index), {})[name] = value
+        self._optimizer.load_state_dict({"state": kept, "param_groups": groups})
+
+
+def make_policies(spec: EnvSpec, config: PPOConfig) -> nn.ModuleDict:
+    return nn.ModuleDict({k: ActorCritic(group, config.hidden) for k, group in spec.groups.items()})
+
+
+def policies_by_group(policies: nn.ModuleDict) -> dict[str, ActorCritic]:
+    return {name: p for name, p in policies.items() if isinstance(p, ActorCritic)}
+
+
+@torch.no_grad()
+def _after_cuts(policy: ActorCritic, e: Experience) -> Tensor:
+    """The value of what an agent would have seen next, where it was cut off, and 0 elsewhere."""
+    values = torch.zeros_like(e.value)
+    cut = (e.truncated & ~e.terminated & ~e.failed).nonzero(as_tuple=True)
+    if len(cut[0]):
+        values[cut] = policy.value({name: value[cut] for name, value in e.successor.items()})
+    return values
+
+
+def _weights(spec: EnvSpec, given: Mapping[str, float], device: torch.device) -> dict[str, Tensor]:
+    known = {term for group in spec.groups.values() for term in group.reward_terms}
+    if unknown := set(given) - known:
+        raise ValueError(f"{spec.name} has no reward terms {sorted(unknown)}, only {sorted(known)}")
+    return {
+        name: torch.tensor([given.get(term, 1.0) for term in group.reward_terms], device=device)
+        for name, group in spec.groups.items()
+    }

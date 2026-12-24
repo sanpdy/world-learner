@@ -8,6 +8,7 @@
       events.jsonl      when each attempt started and how it ended
       metrics/0001.jsonl    one file per attempt
       checkpoints/000000004096/
+      evaluations/      one file each; kept apart from what training reports
 
 A Run is started once and may be continued after an interruption, which is a new attempt. Its
 settings never change: a different task is a new Run whose parent is a Checkpoint of this one.
@@ -43,6 +44,10 @@ class Status(StrEnum):
     FAILED = "failed"
     INTERRUPTED = "interrupted"
     """The process died without a word, for example in a power cut."""
+
+
+class Unavailable(Exception):
+    """This Run cannot be continued: it is finished, or running already."""
 
 
 class Parent(NamedTuple):
@@ -133,6 +138,17 @@ class Run:
         checkpoint.verify()
         return Parent(self.id, checkpoint.step, checkpoint.digest)
 
+    def evaluations(self) -> list[dict[str, Any]]:
+        """Every evaluation, oldest first."""
+        return [files.read_json(p) for p in sorted((self.folder / "evaluations").glob("[!.]*"))]
+
+    def add_evaluation(self, checkpoint: Checkpoint, results: Mapping[str, Any]) -> dict[str, Any]:
+        """Keep a measurement of one Checkpoint. Allowed at any time, also after the end."""
+        about = {"time": _now(), "step": checkpoint.step, "digest": checkpoint.digest}
+        name = f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{secrets.token_hex(3)}.json"
+        files.write_json(self.folder / "evaluations" / name, about | dict(results))
+        return about | dict(results)
+
     def resume(self) -> "Writer":
         """Begin another attempt, from `Writer.start` or from nothing if there is no Checkpoint."""
         return Writer(self)
@@ -169,9 +185,14 @@ def create(
     *,
     seed: int,
     source: Path,
-    parent: Parent | None = None,
+    start: tuple[Run, Checkpoint] | None = None,
 ) -> Run:
-    """Record a new Run. `source` is any path inside the code that defines its world."""
+    """Record a new Run. `source` is any path inside the code that defines its world.
+
+    With `start` it is a Fork: its first Checkpoint is a copy of the policy in that one, so it never
+    needs its parent again. The optimizer is not copied, because it was tuned to another task.
+    """
+    parent = start[0].as_parent(start[1]) if start else None
     created = datetime.now(UTC)
     plain = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "run"
     run_id = f"{created:%Y%m%d-%H%M%S}-{plain}-{secrets.token_hex(3)}"
@@ -193,11 +214,14 @@ def create(
         texts["changes.patch"] = patch
     root.mkdir(parents=True, exist_ok=True)
     partial = root / (files.PARTIAL + run_id)
-    for folder in ("metrics", "checkpoints"):
+    for folder in ("metrics", "checkpoints", "evaluations"):
         (partial / folder).mkdir(parents=True)
     for file, text in texts.items():
         (partial / file).write_bytes(text)
         files.sync(partial / file)
+    if start:
+        policy = start[1].load().policy
+        checkpoints.save(partial / "checkpoints", 0, policy, {}, {"step": 0})
     files.commit(partial, root / run_id)
     return Run(root / run_id)
 
@@ -206,13 +230,13 @@ class Writer:
     """One attempt at a Run. Only one can exist at a time, and leaving its `with` block ends it."""
 
     def __init__(self, run: Run) -> None:
-        self.run = run
+        self.run, self._ended = run, False
         self._lock = files.Lock(run.folder / "lock")
         if not self._lock.acquire():
-            raise RuntimeError(f"{run.id} is already running")
+            raise Unavailable(f"{run.id} is already running")
         try:
             if run.ending() is Status.FINISHED:
-                raise RuntimeError(f"{run.id} is finished. Start a new Run from its Checkpoint")
+                raise Unavailable(f"{run.id} is finished. Start a new Run from its Checkpoint")
             for left_over in (run.folder / "checkpoints").glob(files.PARTIAL + "*"):
                 shutil.rmtree(left_over)
             self.start = run.latest()
@@ -248,6 +272,10 @@ class Writer:
         return saved
 
     def end(self, status: Status, error: BaseException | None = None) -> None:
+        """Say how it ended and let go of the Run. Only the first call counts."""
+        if self._ended:
+            return
+        self._ended = True
         details = {"error": "".join(traceback.format_exception(error))} if error else {}
         self._event(status, **details)
         self._events.close()

@@ -25,6 +25,7 @@ from worldlearner.core import (
     Result,
     Step,
     Tensors,
+    environment,
 )
 
 
@@ -120,6 +121,68 @@ class Ledge:
         mask[..., 0] = self.place > -self.EDGE
         here = self.occupant != EMPTY
         return Ready(self._observation(), here, self.occupant.clone(), first, {"walk": mask})
+
+
+class Quiz:
+    """Two pupils answer in turn, and each hears the result while the other one answers.
+
+    The right answer to question q is q + 1. One wrong answer is always crossed out. There are 10
+    turns, and the result of the last one is never heard, so the best average return is 4.5. With
+    random answers it is half of that.
+    """
+
+    TURNS, BEST = 10, 4.5
+
+    def __init__(self, worlds: int) -> None:
+        self.num_worlds, self.device = worlds, torch.device("cpu")
+        asked = {"question": Field((3,), low=0, high=1)}
+        pupil = GroupSpec(2, asked, {"answer": Discrete(("0", "1", "2"))})
+        self.spec = EnvSpec("quiz", {"pupil": pupil}, max_ticks=self.TURNS, determinism=2)
+
+    def reset(self, seeds: Tensor) -> Mapping[str, Ready]:
+        self.seeds, self.tick, self.episode = seeds, 0, 0
+        self.owed = torch.zeros(self.num_worlds, 2)
+        return {"pupil": self._ready()}
+
+    def _question(self) -> Tensor:
+        return (self.seeds + self.episode * 7 + self.tick * (self.seeds % 5 + 1)) % 3
+
+    def _seen(self) -> dict[str, Tensor]:
+        question = torch.nn.functional.one_hot(self._question(), 3).float()
+        return {"question": question[:, None].expand(-1, 2, -1).clone()}
+
+    def _ready(self) -> Ready:
+        turn = (torch.arange(2) == self.tick % 2).expand(self.num_worlds, 2)
+        who = torch.arange(2).expand(self.num_worlds, 2) + 2 * self.episode
+        allowed = torch.ones(self.num_worlds, 2, 3, dtype=torch.bool)
+        allowed.scatter_(2, self._question()[:, None, None].expand(-1, 2, 1), False)
+        first = torch.full_like(turn, self.tick == 0)
+        return Ready(self._seen(), turn, who, first, {"answer": allowed})
+
+    def step(self, actions: Mapping[str, Tensors]) -> Step:
+        slot, who = self.tick % 2, torch.arange(2).expand(self.num_worlds, 2) + 2 * self.episode
+        right = actions["pupil"]["answer"][:, slot] == (self._question() + 1) % 3
+        reward, self.owed = self.owed, torch.zeros(self.num_worlds, 2)
+        self.owed[:, slot] = right.float()
+        self.tick += 1
+        seen, over = self._seen(), self.tick == self.TURNS
+        if over:
+            self.tick, self.episode, self.owed = 0, self.episode + 1, torch.zeros_like(reward)
+        cut = torch.full((self.num_worlds, 2), over)
+        no, yes = torch.zeros_like(cut), torch.ones_like(cut)
+        out = Outcome(who, reward, reward[..., None], no, cut, seen, yes)
+        ticks = torch.full((self.num_worlds,), self.tick)
+        return Step(
+            {"pupil": out}, {"pupil": self._ready()}, cut[:, 0], torch.zeros_like(ticks), ticks
+        )
+
+    def close(self) -> None:
+        pass
+
+
+@environment
+def ledge(worlds: int) -> Ledge:
+    return Ledge(worlds)
 
 
 @dataclasses.dataclass

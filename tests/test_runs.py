@@ -62,9 +62,9 @@ def test_every_ending_is_told_apart(tmp_path: Path) -> None:
 
 def test_only_one_writer_and_none_after_finishing(tmp_path: Path) -> None:
     run = new(tmp_path)
-    with run.resume(), pytest.raises(RuntimeError, match="already running"):
+    with run.resume(), pytest.raises(runs.Unavailable, match="already running"):
         run.resume()
-    with pytest.raises(RuntimeError, match="finished"):
+    with pytest.raises(runs.Unavailable, match="finished"):
         run.resume()
 
 
@@ -199,8 +199,8 @@ def test_a_cut_off_event_is_removed_before_the_next_one(tmp_path: Path) -> None:
 def test_the_index_can_be_deleted_or_ruined(tmp_path: Path) -> None:
     parent = new(tmp_path, "first")
     with parent.resume() as writer:
-        origin = parent.as_parent(save(writer, 5))
-    child = runs.create(tmp_path, "second", {}, seed=1, source=tmp_path, parent=origin)
+        origin = save(writer, 5)
+    child = runs.create(tmp_path, "second", {}, seed=1, source=tmp_path, start=(parent, origin))
     (tmp_path / "unrelated").mkdir()
     (tmp_path / (files.PARTIAL + "x")).mkdir()
     before = runs.entries(tmp_path)

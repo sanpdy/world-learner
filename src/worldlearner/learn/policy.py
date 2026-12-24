@@ -1,0 +1,133 @@
+"""The network that chooses actions and estimates how well things will go."""
+
+import math
+from collections.abc import Sequence
+from typing import NamedTuple, cast
+
+import torch
+from torch import Tensor, nn
+
+from worldlearner.core import Discrete, GroupSpec, Tensors
+
+
+class Choice(NamedTuple):
+    action: dict[str, Tensor]
+    """As the network chose it. `ActorCritic.to_env` turns it into what the world accepts."""
+    log_prob: Tensor
+    value: Tensor
+
+
+class ActorCritic(nn.Module):
+    """Two separate networks, one for the actions and one for the value.
+
+    Any number of leading dimensions is allowed. Continuous actions are chosen around 0 with the
+    bounds at -1 and 1, whatever their units are.
+    """
+
+    def __init__(self, group: GroupSpec, hidden: Sequence[int]) -> None:
+        super().__init__()
+        self.group = group
+        inputs = sum(math.prod(field.shape) for field in group.observation.values())
+        self._sizes = [
+            len(part.options) if isinstance(part, Discrete) else part.size
+            for part in group.action.values()
+        ]
+        self.actor = _network(inputs, hidden, sum(self._sizes), 0.01)
+        self.critic = _network(inputs, hidden, 1, 1.0)
+        self.spread = nn.ParameterDict(
+            {
+                name: nn.Parameter(torch.zeros(part.size))
+                for name, part in group.action.items()
+                if not isinstance(part, Discrete)
+            }
+        )
+
+    def value(self, observation: Tensors) -> Tensor:
+        return self.critic(self._flat(observation))[..., 0]
+
+    def act(
+        self, observation: Tensors, mask: Tensors | None, random: torch.Generator | None
+    ) -> Choice:
+        """Choose actions. Without `random`, always the most likely one."""
+        flat = self._flat(observation)
+        action: dict[str, Tensor] = {}
+        for name, given in self._heads(flat, mask).items():
+            noise = torch.empty_like(given)
+            if isinstance(self.group.action[name], Discrete):
+                # Adding this noise and taking the best is an exact sample, and never picks an
+                # illegal option, whose score is minus infinity.
+                if random is not None:
+                    given = given - noise.exponential_(generator=random).clamp_min_(1e-30).log()
+                action[name] = given.argmax(-1)
+            elif random is None:
+                action[name] = given
+            else:
+                action[name] = given + self.spread[name].exp() * noise.normal_(generator=random)
+        log_prob, _ = self._judge(flat, mask, action)
+        return Choice(action, log_prob, self.critic(flat)[..., 0])
+
+    def judge(
+        self, observation: Tensors, mask: Tensors | None, action: Tensors
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """The log probability of `action`, the entropy, and the value."""
+        flat = self._flat(observation)
+        return *self._judge(flat, mask, action), self.critic(flat)[..., 0]
+
+    def to_env(self, action: Tensors) -> dict[str, Tensor]:
+        sent: dict[str, Tensor] = {}
+        for name, part in self.group.action.items():
+            value = action[name]
+            if not isinstance(part, Discrete):
+                middle, half = (part.high + part.low) / 2, (part.high - part.low) / 2
+                value = (middle + half * value).clamp(part.low, part.high)
+            sent[name] = value
+        return sent
+
+    def _flat(self, observation: Tensors) -> Tensor:
+        parts: list[Tensor] = []
+        for name, field in self.group.observation.items():
+            value = observation[name]
+            lead = value.shape[: value.dim() - len(field.shape)]
+            parts.append(value.reshape(*lead, -1).float())
+        return torch.cat(parts, -1)
+
+    def _heads(self, flat: Tensor, mask: Tensors | None) -> dict[str, Tensor]:
+        """Scores of the options, or the centre of a continuous action, for each part."""
+        pieces = cast("list[Tensor]", self.actor(flat).split(self._sizes, -1))
+        heads = dict(zip(self.group.action, pieces, strict=True))
+        for name, legal in (mask or {}).items():
+            heads[name] = heads[name].masked_fill(~legal, -torch.inf)
+        return heads
+
+    def _judge(self, flat: Tensor, mask: Tensors | None, action: Tensors) -> tuple[Tensor, Tensor]:
+        log_prob = entropy = torch.zeros((), device=flat.device)
+        for name, given in self._heads(flat, mask).items():
+            if isinstance(self.group.action[name], Discrete):
+                logs = given.log_softmax(-1)
+                log_prob = log_prob + logs.gather(-1, action[name][..., None])[..., 0]
+                possible = logs.masked_fill(logs == -torch.inf, 0)
+                entropy = entropy - (logs.exp() * possible).sum(-1)
+            else:
+                spread = self.spread[name]
+                away = (action[name] - given) / spread.exp()
+                log_prob = log_prob - (away.square() / 2 + spread + _HALF_LOG_TAU).sum(-1)
+                entropy = entropy + (spread + 0.5 + _HALF_LOG_TAU).sum(-1)
+        return log_prob, entropy.expand_as(log_prob)
+
+
+_HALF_LOG_TAU = math.log(math.tau) / 2
+
+
+def _network(inputs: int, hidden: Sequence[int], outputs: int, scale: float) -> nn.Sequential:
+    layers: list[nn.Module] = []
+    for width in hidden:
+        layers += [_linear(inputs, width, math.sqrt(2)), nn.Tanh()]
+        inputs = width
+    return nn.Sequential(*layers, _linear(inputs, outputs, scale))
+
+
+def _linear(inputs: int, outputs: int, scale: float) -> nn.Linear:
+    layer = nn.Linear(inputs, outputs)
+    nn.init.orthogonal_(layer.weight, scale)
+    nn.init.zeros_(layer.bias)
+    return layer

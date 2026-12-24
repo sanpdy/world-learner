@@ -19,8 +19,8 @@ ALLOWED: dict[str, set[str]] = {
     "runs": {"core", "scene", "learn"},
     "server": {"runs", "scene"},
 }
-# The command line and its report sit above the modules and may use any of them.
-TOP_LEVEL = {"__init__", "cli", "doctor"}
+# These sit above the modules and may use any of them.
+TOP_LEVEL = {"__init__", "cli", "doctor", "presets"}
 
 
 def imported_modules(source: str, package: str, depth: int = 1) -> set[str]:

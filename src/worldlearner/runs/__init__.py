@@ -2,7 +2,7 @@
 
 from .checkpoints import Checkpoint, Damaged, Saved, Untrusted, load_tensors
 from .index import Entry, entries
-from .record import Metric, Parent, Run, Status, Writer, create
+from .record import Metric, Parent, Run, Status, Unavailable, Writer, create
 
 __all__ = [
     "Checkpoint",
@@ -13,6 +13,7 @@ __all__ = [
     "Run",
     "Saved",
     "Status",
+    "Unavailable",
     "Untrusted",
     "Writer",
     "create",

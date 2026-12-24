@@ -1,13 +1,17 @@
 """The contracts between worlds, learners and viewers."""
 
 from .adapters import DenseAsEvents, SingleAgent, SingleStep
+from .config import BadConfig, build
 from .conformance import Problem, Report, check_dense, check_events
 from .dense import DenseEnv, Outcome, Ready, Step
 from .events import Decision, EventEnv, Events, Life, Refusal, Reply, Resolution, Result
+from .registry import environment, make
+from .seeds import seeds
 from .spec import EMPTY, Continuous, Discrete, EnvSpec, Field, GroupSpec, Tensors
 
 __all__ = [
     "EMPTY",
+    "BadConfig",
     "Continuous",
     "Decision",
     "DenseAsEvents",
@@ -31,6 +35,10 @@ __all__ = [
     "SingleStep",
     "Step",
     "Tensors",
+    "build",
     "check_dense",
     "check_events",
+    "environment",
+    "make",
+    "seeds",
 ]
