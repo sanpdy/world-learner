@@ -1,8 +1,7 @@
 """The plumbing of a world that moves in ticks, so that its own code holds only the rules.
 
-It suits any game where a fixed cast starts together and the episode ends for everyone at once: one
-player, two opponents, or teams. A world where agents come and go one by one uses the contract in
-`worldlearner.core` directly.
+It suits games with one player, opponents or teams. With `acting` they take turns, and with
+`present` agents are born and die while the world goes on.
 
 Many copies of the world run at once, as rows of the same tensors. Every tensor starts with the
 dimension `worlds`, and what belongs to an agent continues with `slots`, the agents of its group.
@@ -19,7 +18,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from worldlearner.core import EnvSpec, GroupSpec, Outcome, Ready, Step, Tensors
+from worldlearner.core import EMPTY, EnvSpec, GroupSpec, Outcome, Ready, Step, Tensors
 from worldlearner.scene import NOBODY, SceneDescription, SceneEvent, SceneFrame, SceneSource
 
 
@@ -32,6 +31,8 @@ class Happened(NamedTuple):
     """`[worlds]`: the game was decided. Running out of time is added for you."""
     events: Mapping[str, Tensors] = {}
     """For each group, named moments worth marking, such as a hit. True for whom it happened to."""
+    failed: Tensor | None = None
+    """`[worlds]`: the simulation broke down. The episode ends, and nothing is learned from it."""
 
 
 class Body(NamedTuple):
@@ -44,8 +45,10 @@ class Body(NamedTuple):
     z: float
     y: float = 0.0
     turn: float = 0.0
-    """Radians. Above 0 it leans to the right. Seen from above, it turns to the left."""
+    """Radians. Above 0 it leans to the right. In 3D or seen from above, it turns to the left."""
     values: tuple[float, ...] = ()
+    rotation: tuple[float, float, float, float] | None = None
+    """Any rotation, as a unit quaternion with w first. Replaces `turn`."""
 
 
 class Dice:
@@ -86,6 +89,13 @@ def _right(value: Tensor, places: int) -> Tensor:
     return (value >> places) & (2 ** (64 - places) - 1)
 
 
+def best_device(wanted: str, worlds: int) -> str:
+    """What "auto" means: the GPU, if there is one and enough worlds to keep it busy."""
+    if wanted != "auto":
+        return wanted
+    return "cuda" if worlds >= 512 and torch.cuda.is_available() else "cpu"
+
+
 class TickWorld[S](ABC):
     """Fill in `start`, `tick`, `see` and `draw`.
 
@@ -100,13 +110,19 @@ class TickWorld[S](ABC):
         *,
         max_ticks: int,
         device: str = "cpu",
+        repeatable: bool = True,
     ) -> None:
-        self.num_worlds, self.device = worlds, torch.device(device)
+        self.num_worlds, self.device = worlds, torch.device(best_device(device, worlds))
         module = type(self).__module__.split(".")
         name = module[-2] if len(module) > 1 else module[0]  # the folder of the world
-        self.spec = EnvSpec(name, dict(groups), max_ticks=max_ticks, determinism=2)
+        self.spec = EnvSpec(name, dict(groups), max_ticks=max_ticks, determinism=2 * repeatable)
         self._limit = max_ticks
         self._scene = _Scene(scene, groups)
+
+    @property
+    def ticks(self) -> Tensor:
+        """`[worlds]`: how many ticks each episode has lasted."""
+        return self._ticks
 
     @abstractmethod
     def start(self, dice: Dice) -> S:
@@ -128,6 +144,22 @@ class TickWorld[S](ABC):
         """For discrete actions: which options are allowed. By default all of them."""
         return {}
 
+    def present(self, s: S) -> Mapping[str, Tensor]:
+        """Which slots have somebody in them, `[worlds, slots]`. By default all of them.
+
+        Whoever is no longer present after a tick has died, and whoever is there for the first time
+        was born. A slot must stay empty for a tick before the next one is born into it. When nobody
+        is left, the episode ends.
+        """
+        return {}
+
+    def acting(self, s: S) -> Mapping[str, Tensor]:
+        """Who must choose an action now, `[worlds, slots]`. By default everybody who is present.
+
+        The others wait: what they send is ignored, and they still earn rewards.
+        """
+        return {}
+
     def numbers(self, s: S, world: int) -> Sequence[float]:
         """The scene's `numbers`, such as the score."""
         return ()
@@ -145,10 +177,17 @@ class TickWorld[S](ABC):
         self._ticks, self._episode = torch.zeros_like(seeds), torch.zeros_like(seeds)
         self._state = self.start(Dice(self._seeds, self._episode, self._ticks))
         self._shapes = self._measure(self._state)
-        self._scene.clear()
-        self._show(self._scene.watched, None, None)
+        # Who is in each slot, and how many there have been in each world.
+        self._who = {
+            name: torch.full((self.num_worlds, group.slots), EMPTY, device=self.device)
+            for name, group in self.spec.groups.items()
+        }
+        self._count = {name: torch.zeros_like(seeds) for name in self.spec.groups}
         everyone = torch.ones(self.num_worlds, dtype=torch.bool, device=self.device)
-        return self._ready(self._observe(), everyone)
+        first = self._welcome(self._present("start()"), everyone)
+        self._scene.clear()
+        self._show(self._scene.watched, None, None, self._who)
+        return self._ready(self._observe(), first)
 
     def step(self, actions: Mapping[str, Tensors]) -> Step:
         self._ticks = self._ticks + 1
@@ -156,15 +195,22 @@ class TickWorld[S](ABC):
         happened = self.tick(self._state, actions, dice)
         self._check_state("tick()", self._state)
         over = self._expect(happened.over, "tick(): over", (self.num_worlds,), torch.bool)
+        before, here = self._who, self._present("tick()")
+        empty = torch.stack([~now.any(1) for now in here.values()]).all(0)
+        over = over | empty
         late = (self._ticks >= self._limit) & ~over
-        ended = over | late
+        failed = torch.zeros_like(over)
+        if happened.failed is not None:
+            failed = self._expect(happened.failed, "tick(): failed", (self.num_worlds,), torch.bool)
+        ended = over | late | failed
         seen = self._observe()
         outcome = {
-            name: self._outcome(name, group, happened, over, late, seen[name])
+            name: self._outcome(name, group, happened, over | failed, late, seen[name], here[name])
             for name, group in self.spec.groups.items()
         }
+        first = self._welcome(here, torch.zeros_like(ended))
         self._scene.clear()
-        self._show(self._scene.watched, ended, happened)
+        self._show(self._scene.watched, ended, happened, before)
         if ended.any():
             self._episode = self._episode + ended
             self._ticks = self._ticks.masked_fill(ended, 0)
@@ -175,13 +221,16 @@ class TickWorld[S](ABC):
                 value = getattr(fresh, name).where(chosen, getattr(self._state, name))
                 setattr(self._state, name, value)
             seen = self._observe()
+            new = self._welcome(self._present("start()"), ended)
+            first = {name: first[name] | new[name] for name in first}
             if self._scene.watched:
-                self._show([w for w in self._scene.watched if bool(ended[w])], None, None)
+                again = [w for w in self._scene.watched if bool(ended[w])]
+                self._show(again, None, None, self._who)
         return Step(
             outcome,
-            self._ready(seen, ended),
+            self._ready(seen, first),
             ended,
-            torch.zeros_like(self._ticks),
+            failed.long(),
             self._ticks.clone(),
         )
 
@@ -193,8 +242,10 @@ class TickWorld[S](ABC):
         over: Tensor,
         late: Tensor,
         seen: Tensors,
+        here: Tensor,
     ) -> Outcome:
         shape = (self.num_worlds, group.slots)
+        was = self._who[name] != EMPTY
         given = happened.reward.get(name, {})
         if set(given) != set(group.reward_terms):
             raise ValueError(
@@ -207,29 +258,49 @@ class TickWorld[S](ABC):
                 for t in group.reward_terms
             ],
             -1,
-        )
+        ).where(was[..., None], 0)
         return Outcome(
-            self._occupant(group),
+            self._who[name],
             terms.sum(-1),
             terms,
-            over[:, None].expand(shape),
-            late[:, None].expand(shape),
+            was & (over[:, None] | ~here),
+            was & here & late[:, None],
             seen,
-            torch.ones(shape, dtype=torch.bool, device=self.device),
+            was & here,
         )
 
-    def _occupant(self, group: GroupSpec) -> Tensor:
-        slot = torch.arange(group.slots, device=self.device)
-        return self._episode[:, None] * group.slots + slot
-
-    def _ready(self, seen: Mapping[str, Tensors], first: Tensor) -> dict[str, Ready]:
-        legal = self.legal(self._state)
-        ready: dict[str, Ready] = {}
+    def _present(self, where: str) -> dict[str, Tensor]:
+        """Who the world says is there now."""
+        given = self.present(self._state)
+        here: dict[str, Tensor] = {}
         for name, group in self.spec.groups.items():
             shape = (self.num_worlds, group.slots)
-            here = torch.ones(shape, dtype=torch.bool, device=self.device)
-            new = first[:, None].expand(shape)
-            ready[name] = Ready(seen[name], here, self._occupant(group), new, legal.get(name))
+            everybody = torch.ones(shape, dtype=torch.bool, device=self.device)
+            what = f"present() after {where}: {name}"
+            here[name] = self._expect(given.get(name, everybody), what, shape, torch.bool)
+        return here
+
+    def _welcome(self, here: Mapping[str, Tensor], fresh: Tensor) -> dict[str, Tensor]:
+        """Give newcomers an identity, and return who they are. In `fresh` worlds all are new."""
+        first: dict[str, Tensor] = {}
+        for name, now in here.items():
+            who = self._who[name]
+            new = now & ((who == EMPTY) | fresh[:, None])
+            number = self._count[name][:, None] + new.cumsum(1) - 1
+            self._who = {**self._who, name: number.where(new, who.where(now, EMPTY))}
+            self._count[name] = self._count[name] + new.sum(1)
+            first[name] = new
+        return first
+
+    def _ready(self, seen: Mapping[str, Tensors], first: Mapping[str, Tensor]) -> dict[str, Ready]:
+        legal, acting = self.legal(self._state), self.acting(self._state)
+        ready: dict[str, Ready] = {}
+        for name, group in self.spec.groups.items():
+            active = self._who[name] != EMPTY
+            if name in acting:
+                shape = (self.num_worlds, group.slots)
+                active = active & self._expect(acting[name], f"acting(): {name}", shape, torch.bool)
+            ready[name] = Ready(seen[name], active, self._who[name], first[name], legal.get(name))
         return ready
 
     def _observe(self) -> Mapping[str, Tensors]:
@@ -279,8 +350,17 @@ class TickWorld[S](ABC):
                     "shapes were combined; [:, None] adds a dimension of 1"
                 )
 
-    def _show(self, worlds: Sequence[int], ended: Tensor | None, happened: Happened | None) -> None:
+    def _show(
+        self,
+        worlds: Sequence[int],
+        ended: Tensor | None,
+        happened: Happened | None,
+        before: Mapping[str, Tensor],
+    ) -> None:
+        """`before` says who was in each slot before the tick, for what happened to the dead."""
         for world in worlds:
+            now = {k: cast("list[int]", v[world].tolist()) for k, v in self._who.items()}
+            was = {k: cast("list[int]", v[world].tolist()) for k, v in before.items()}
             self._scene.add(
                 world,
                 int(self._episode[world]),
@@ -289,6 +369,11 @@ class TickWorld[S](ABC):
                 self.numbers(self._state, world),
                 happened.events if happened else {},
                 ended is not None and bool(ended[world]),
+                now,
+                {
+                    k: [n if n != EMPTY else o for n, o in zip(now[k], was[k], strict=True)]
+                    for k in now
+                },
             )
 
 
@@ -323,10 +408,18 @@ class _Scene:
         numbers: Sequence[float],
         happened: Mapping[str, Tensors],
         final: bool,
+        here: Mapping[str, Sequence[int]],
+        known: Mapping[str, Sequence[int]],
     ) -> None:
+        """`here` holds the agents in their slots, and `known` also those who died in this tick."""
         if unknown := {b.kind for b in bodies} - set(self._kinds):
             raise ValueError(f"draw(): the scene has no Kind {', '.join(sorted(unknown))}")
-        entity = [self._entity(b.kind, b.id) for b in bodies]
+        entity: list[int] = []
+        for body in bodies:
+            number = here[body.kind][body.id] if body.kind in here else body.id
+            if number == EMPTY:
+                raise ValueError(f"draw(): nobody is in slot {body.id} of {body.kind}")
+            entity.append(self._entity(body.kind, number))
         values = np.zeros((len(bodies), self.description.width), np.float32)
         for row, body in enumerate(bodies):
             expected = len(self.description.kinds[self._kinds[body.kind]].values)
@@ -339,11 +432,15 @@ class _Scene:
         for group, named in happened.items():
             for name, mask in named.items():
                 for slot in cast("list[int]", mask[world].nonzero()[:, 0].tolist()):
-                    who = self._entity(group, slot)
-                    events.append(SceneEvent(tick, name, who if who in entity else NOBODY))
-        above = self.description.seen_from == "above"
+                    number = known[group][slot]
+                    who = NOBODY if number == EMPTY else self._entity(group, number)
+                    events.append(SceneEvent(tick, name, who))
+        upright = self.description.dimensions == 3 or self.description.seen_from == "above"
         halves = [(math.cos(b.turn / 2), math.sin(b.turn / 2)) for b in bodies]
-        turns = [(c, 0.0, 0.0, s) if above else (c, 0.0, s, 0.0) for c, s in halves]
+        turns = [
+            b.rotation or ((c, 0.0, 0.0, s) if upright else (c, 0.0, s, 0.0))
+            for b, (c, s) in zip(bodies, halves, strict=True)
+        ]
         frame = SceneFrame(
             episode,
             tick,

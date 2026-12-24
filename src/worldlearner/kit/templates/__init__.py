@@ -4,7 +4,10 @@ import shutil
 from pathlib import Path
 
 TEMPLATES = {
-    "tick-2d": "A runner on ledges collects gems and avoids falling rocks",
+    "runner": "2D, one agent: a runner on ledges collects gems and avoids falling rocks",
+    "walker": "3D with real physics: a robot learns to walk to flags",
+    "minichess": "Turn by turn, two players: chess on a small board, learned by playing itself",
+    "village": "A society: farmers and woodcutters trade to survive, have children and grow old",
 }
 
 

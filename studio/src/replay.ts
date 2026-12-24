@@ -11,6 +11,8 @@ export interface Scene {
   kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null }[];
   numbers: Value[];
   seen_from?: "side" | "above";
+  /** The kind to keep in sight. */
+  follow?: string;
 }
 
 export interface SceneEvent {

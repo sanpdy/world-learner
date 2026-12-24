@@ -4,13 +4,13 @@ Train AI agents in simulated worlds, and watch them learn.
 
 WorldLearner is a reinforcement learning framework in Python with its own desktop Studio. Start a training, drag along the timeline to see how the agent played at any point, change a setting, and branch off from there.
 
-![The Studio: a runner collecting gems on ledges in the middle, runs on the left, settings on the right and learning curves below](.github/studio.png)
+![The Studio: a two-legged robot walking to a flag in the middle, runs on the left, settings on the right and learning curves below](.github/studio.png)
 
-> **Early development.** You can train agents and make your own 2D worlds today. 3D worlds and agents that play against each other come next.
+> **Early development.** You can train agents and make your own 2D and 3D worlds today. A fighting game where agents learn from each other comes next.
 
 ## What it does
 
-- **Make your own worlds.** Start from a small game that already trains. Edit its rules, and the Studio plays it again each time you save.
+- **Make your own worlds.** Start from a small one that already trains: a jumping game, a walking robot, mini chess or a village. Edit its rules, and the Studio plays it again each time you save.
 - **Watch learning happen.** Every checkpoint comes with a recorded episode you can play, pause and step through.
 - **Branch and compare.** Fork any checkpoint with new settings and see both learning curves side by side.
 - **Measure fairly.** Evaluations use starting positions that were never used in training, the same ones for every checkpoint.
@@ -24,7 +24,7 @@ You need [Git](https://git-scm.com), [uv](https://docs.astral.sh/uv/) and [Node.
 ```sh
 git clone https://github.com/sanpdy/world-learner.git
 cd world-learner
-uv sync --extra cpu --extra gym --extra studio
+uv sync --extra cpu --extra physics --extra gym --extra studio
 npm --prefix studio ci
 npm --prefix studio run build
 uv run wl studio
@@ -41,9 +41,20 @@ uv run wl new my_world
 uv run wl dev my_world
 ```
 
-This makes a small game, a runner who collects gems and avoids falling rocks, and opens it in the Studio. Everything about it is in one file, `my_world/world.py`: what the agent sees, what it can do, the rules and the rewards. Save a change and the game plays again within a second or so. If something is wrong, the Studio says what, and usually how to fix it.
+This makes a small game and opens it in the Studio. Everything about it is in one file, `my_world/world.py`: what the agent sees, what it can do, the rules and the rewards. Save a change and the game plays again within a second or so. If something is wrong, the Studio says what, and usually how to fix it.
 
-Press **Start Run** to teach the agent. It learns to collect gems in about a minute.
+Press **Start Run** to teach the agent.
+
+There are four worlds to start from. Choose one in the Studio, or with `wl new my_world --from walker`:
+
+| Template | What it is |
+| --- | --- |
+| `runner` | 2D: one agent collects gems on ledges and avoids falling rocks |
+| `walker` | 3D with real physics: a robot learns to walk to flags, on 2, 4, 6 or 8 legs |
+| `minichess` | Turn by turn: chess on a small board, learned by playing against itself |
+| `village` | A society: farmers and woodcutters trade to survive, have children and grow old |
+
+The runner and the village train well on a CPU. The walker and mini chess use an NVIDIA GPU if there is one.
 
 ## Command line
 

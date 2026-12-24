@@ -73,7 +73,12 @@ class SceneDescription:
     seen_from: Literal["side", "above"] = "side"
     """Where a viewer looks from at first."""
 
+    follow: str = ""
+    """The kind that viewers should keep in sight, if its first one moves about."""
+
     def __post_init__(self) -> None:
+        if self.follow and self.follow not in {kind.name for kind in self.kinds}:
+            raise ValueError(f"follow: there is no Kind {self.follow}")
         if self.seen_from not in ("side", "above"):
             raise ValueError(f"seen_from is 'side' or 'above', not {self.seen_from!r}")
 
@@ -104,6 +109,7 @@ class SceneDescription:
             tuple(kinds),
             values(given["numbers"]),
             given.get("seen_from", "side"),
+            given.get("follow", ""),
         )
 
 

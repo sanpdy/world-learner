@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -23,7 +24,11 @@ class Previews:
 
     def __init__(self, root: Path, within: Path) -> None:
         self._root, self._within = root.absolute(), within
-        self._out = self._root / ".studio" / "preview"
+        # Not beside the Runs, because several Studios may be open on the same ones.
+        self._temporary = tempfile.TemporaryDirectory(
+            prefix="worldlearner-", ignore_cleanup_errors=True
+        )
+        self._out = Path(self._temporary.name) / "preview"
         self._world, self._asked = "", ""
         self._process: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
@@ -48,13 +53,17 @@ class Previews:
         return path
 
     def close(self) -> None:
+        self._stop()
+        self._temporary.cleanup()
+
+    def _stop(self) -> None:
         if self._process and self._process.stdin:
             with contextlib.suppress(OSError):  # it may be gone already
                 self._process.stdin.close()
             self._process.wait(timeout=20)
 
     def _start(self, world: str) -> None:
-        self.close()
+        self._stop()
         shutil.rmtree(self._out, ignore_errors=True)
         self._out.mkdir(parents=True)
         command = ["preview", world, f"--root={self._root}", f"--out={self._out}"]

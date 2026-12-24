@@ -1,0 +1,283 @@
+"""The rules of the templates, checked move by move against simple versions of them."""
+
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+
+from worldlearner.core import EMPTY, blame, find, forget, make, seeds
+from worldlearner.kit import templates
+from worldlearner.kit.ticks import Dice
+from worldlearner.learn import PPOConfig, make_policies, play, policies_by_group
+from worldlearner.runs import launch, presets
+from worldlearner.scene import scene_of
+
+type Square = tuple[int, int]
+
+
+def world(template: str, place: Path, worlds: int, **settings: Any) -> Any:
+    """The template itself, so that a test can look inside."""
+    templates.copy(template, place / template)
+    forget(template)
+    return make(template, worlds, {"device": "cpu", **settings}, place)
+
+
+def moves(board: dict[Square, int], size: int) -> set[tuple[Square, Square]]:
+    """The moves of the positive side, found square by square."""
+    straight, slanted = [(0, 1), (1, 0), (0, -1), (-1, 0)], [(1, 1), (1, -1), (-1, -1), (-1, 1)]
+    leaps = [(x, y) for x in (-2, -1, 1, 2) for y in (-2, -1, 1, 2) if abs(x) != abs(y)]
+    every = straight + slanted
+    ways = {2: (leaps, 1), 3: (slanted, 9), 4: (straight, 9), 5: (every, 9), 6: (every, 1)}
+    found: set[tuple[Square, Square]] = set()
+    for (x, y), piece in board.items():
+        if piece == 1:
+            if y + 1 < size and (x, y + 1) not in board:
+                found.add(((x, y), (x, y + 1)))
+            found |= {((x, y), (x + d, y + 1)) for d in (-1, 1) if board.get((x + d, y + 1), 0) < 0}
+        elif piece > 1:
+            directions, most = ways[piece]
+            for dx, dy in directions:
+                for far in range(1, most + 1):
+                    to = x + far * dx, y + far * dy
+                    if not (0 <= to[0] < size and 0 <= to[1] < size) or board.get(to, 0) > 0:
+                        break
+                    found.add(((x, y), to))
+                    if to in board:
+                        break
+    return found
+
+
+def test_mini_chess_follows_the_rules(tmp_path: Path) -> None:
+    env, random = world("minichess", tmp_path, 24), torch.Generator().manual_seed(1)
+    ready = env.reset(torch.arange(24))["player"]
+    size, played, endings = 5, 0, {"won": 0, "promoted": 0}
+    for _ in range(120):
+        state = env._state
+        boards, turns = state.board.clone(), state.turn.clone()
+        allowed = env.legal(state)["player"]["move"][:, 0]
+        for w in range(24):
+            board = {(i % size, i // size): int(p) for i, p in enumerate(boards[w]) if p}
+            mine = {
+                (divmod(int(a), size)[::-1], divmod(int(b), size)[::-1])
+                for a, b in zip(env.origin[allowed[w]], env.target[allowed[w]], strict=True)
+            }
+            assert mine == moves(board, size)
+            assert ready.active[w].tolist() == [turns[w] == 0, turns[w] == 1]
+        weight = torch.rand(allowed.shape, generator=random).where(allowed, -1)
+        choice = weight.argmax(1)
+        step = env.step({"player": {"move": choice[:, None].expand(-1, 2)}})
+        out = step.outcome["player"]
+        taken = boards[torch.arange(24), env.target[choice]]
+        won = taken == -6
+        assert torch.equal(out.terminated.all(1) & (out.reward_terms[..., 0] != 0).all(1), won)
+        assert torch.equal(out.reward_terms[won, turns[won], 0], torch.ones(int(won.sum())))
+        assert bool((out.reward.sum(1).abs() < 1e-6).all())  # what one wins, the other loses
+        endings["won"] += int(won.sum())
+        moved = boards[torch.arange(24), env.origin[choice]]
+        promoted = (moved == 1) & (env.target[choice] >= size * (size - 1)) & ~step.world_ended
+        endings["promoted"] += int(promoted.sum())
+        now = -env._state.board.flip(1)
+        assert bool((now[promoted, env.target[choice][promoted]] == 5).all())
+        ready, played = step.ready["player"], played + 24
+    assert endings["won"] > 20 and endings["promoted"] > 5
+
+
+def test_both_players_see_the_board_from_their_own_side(tmp_path: Path) -> None:
+    env = world("minichess", tmp_path, 3)
+    ready = env.reset(torch.arange(3))["player"]
+    board = ready.observation["board"]
+    assert torch.equal(board[:, 0, :10], torch.cat([board[:, 0, :5], board[:, 0, 5:10]], 1))
+    pawns = torch.zeros(12)
+    pawns[0] = 1
+    assert bool((board[:, :, 5:10] == pawns).all())  # before both of them
+
+
+def test_one_among_random_rivals_is_measured(tmp_path: Path) -> None:
+    env = world("minichess", tmp_path, 40)
+    policies = policies_by_group(make_policies(env.spec, PPOConfig(hidden=(8,))))
+    draws = [torch.Generator().manual_seed(n) for n in range(2)]
+    starts = seeds(0, "x", 40)
+    played = play(env, policies, starts, random=draws[0], others=draws[1])
+    assert len(played.returns["player"]) == 40
+    assert abs(sum(played.returns["player"])) < 25  # an untrained one is no better than the others
+
+
+def test_progress_of_rivals_is_recorded(tmp_path: Path) -> None:
+    templates.copy("minichess", tmp_path / "minichess")
+    settings: dict[str, Any] = presets.config("minichess", tmp_path) | {
+        "steps": 1500,
+        "checkpoint_every": 1000,
+    }
+    settings["environment"] |= {"worlds": 16, "settings": {"device": "cpu"}}
+    settings["ppo"] |= {"ticks": 32, "epochs": 1, "hidden": [8]}
+    run = launch.new(tmp_path / "runs", "a", settings, 0, within=tmp_path)
+    launch.train(run)
+    measured = [m.step for m in run.metrics() if "player/against_random" in m.values]
+    assert measured == [512, 1024, 1536]  # at first, and with every Checkpoint
+
+
+def test_the_village_keeps_count_of_everything(tmp_path: Path) -> None:
+    """Goods only come from plants, and are only eaten, traded or given to a child."""
+    env, random = world("village", tmp_path, 16), torch.Generator().manual_seed(0)
+    ready = env.reset(torch.arange(16))
+    rules: Any = sys.modules[type(env).__module__]
+    born = died = traded = 0
+    for _ in range(400):
+        before = env._state
+        old = {k: getattr(before, k).clone() for k in ("alive", "food", "wood", "stock", "totals")}
+        actions: dict[str, dict[str, torch.Tensor]] = {}
+        for name, now in ready.items():
+            legal = now.action_mask["do"]
+            weight = torch.rand(legal.shape, generator=random)
+            weight[..., 3] += 1  # as many children and trades as possible
+            weight[..., 2] += 0.5
+            move = torch.randint(0, 5, legal.shape[:2], generator=random)
+            actions[name] = {"do": weight.where(legal, -1).argmax(-1), "move": move}
+        step = env.step(actions)
+        now = env._state
+        goes_on = ~step.world_ended
+        births = (now.totals - old["totals"])[:, 0]
+        trades = (now.totals - old["totals"])[:, 1]
+        assert bool((births[goes_on] <= 1).all())
+        # Nobody appears in a place that was not empty before.
+        same = now.alive & old["alive"]
+        for name, slots in (("farmer", slice(0, 8)), ("woodcutter", slice(8, 16))):
+            stays = (same[:, slots] & goes_on[:, None]).flatten()
+            was, here = ready[name].occupant.flatten(), step.ready[name].occupant.flatten()
+            assert torch.equal(was[stays], here[stays])
+            alive = now.alive[:, slots]
+            assert torch.equal(step.ready[name].occupant != EMPTY, alive)
+        # A trade moves goods from one to the other and makes none.
+        for goods, plants in (("food", slice(0, 10)), ("wood", slice(10, 20))):
+            had = (old[goods] * old["alive"]).sum(1) + old["stock"][:, plants].sum(1)
+            has = (getattr(now, goods) * old["alive"]).sum(1) + now.stock[:, plants].sum(1)
+            most = rules.PLANTS / 20  # what the plants can grow in a tick
+            assert bool((has <= had + most + 1e-3)[goes_on].all())
+        born, traded = born + int(births[goes_on].sum()), traded + int(trades[goes_on].sum())
+        died += int((old["alive"] & ~now.alive)[goes_on].sum())
+        ready = step.ready
+    assert born > 5 and died > 50 and traded > 20
+
+
+def test_births_and_deaths_are_drawn_with_an_identity_of_their_own(tmp_path: Path) -> None:
+    env, random = world("village", tmp_path, 1), torch.Generator().manual_seed(3)
+    source = scene_of(env)
+    assert source
+    source.watch([0])
+    env.reset(torch.zeros(1, dtype=torch.int64))
+    kinds = [kind.name for kind in source.description.kinds]
+    seen: dict[int, tuple[int, int]] = {}
+    deaths = 0
+    over = False
+    for tick in range(300):
+        for _, frame in source.frames()[:1]:  # the second one shows the next episode
+            for entity in frame.entity[frame.kind == kinds.index("farmer")].tolist():
+                first, last = seen.get(entity, (tick, tick - 1))
+                assert last == tick - 1, "somebody came back"
+                seen[entity] = first, tick
+            deaths += sum(event.name == "died" and event.who >= 0 for event in frame.events)
+        if over:
+            break
+        step = env.step(
+            {
+                name: {
+                    "do": torch.zeros(1, 8, dtype=torch.int64),
+                    "move": torch.randint(0, 5, (1, 8), generator=random),
+                }
+                for name in env.spec.groups
+            }
+        )
+        over = bool(step.world_ended[0])
+    assert deaths == 8  # nobody works, so everybody there was at first dies
+
+
+def test_dice_give_no_child_a_taken_place(tmp_path: Path) -> None:
+    env = world("village", tmp_path, 1)
+    env.reset(torch.zeros(1, dtype=torch.int64))
+    env._state.alive = torch.ones(1, 16, dtype=torch.bool)
+    env._state.food = env._state.wood = torch.full((1, 16), 9.0)
+    env._state.age = torch.full((1, 16), 100.0)
+    assert not bool(env.legal(env._state)["farmer"]["do"][..., 3].any())
+
+
+@pytest.mark.parametrize("legs", [2, 4, 6, 8])
+def test_every_robot_can_be_checked_and_drawn(legs: int, tmp_path: Path) -> None:
+    pytest.importorskip("mujoco")
+    env = world("walker", tmp_path, 2, legs=legs)
+    env.reset(torch.arange(2))
+    bodies = env.draw(env._state, 0)
+    assert sum(body.kind == "foot" for body in bodies) == legs
+    lowest = min(body.z for body in bodies if body.kind == "foot")
+    assert 0 < lowest < 0.05  # it starts standing on the ground
+
+
+def test_the_walker_stands_and_can_turn_its_joints(tmp_path: Path) -> None:
+    pytest.importorskip("mujoco")
+    env = world("walker", tmp_path, 4, legs=4)
+    env.reset(torch.arange(4))
+    for _ in range(100):
+        env.step({"walker": {"motors": torch.zeros(4, 1, 12)}})
+    height = env._state.place[:, 2]
+    assert bool(((height > 0.28) & (height < 0.4)).all())
+    turned = torch.full((4, 1, 12), 0.5)
+    for _ in range(50):
+        env.step({"walker": {"motors": turned}})
+    reached = env._state.place[:, 7:] / env.reach
+    assert bool((reached > 0.1).all())
+
+
+def test_the_walker_sees_the_same_whichever_way_it_faces(tmp_path: Path) -> None:
+    pytest.importorskip("mujoco")
+    env = world("walker", tmp_path, 1)
+    env.reset(torch.zeros(1, dtype=torch.int64))
+    seen: list[dict[str, torch.Tensor]] = []
+    for turn in (0.0, 2.0):
+        c, s = torch.tensor(turn / 2).cos(), torch.tensor(turn / 2).sin()
+        state = env._state
+        state.place = state.place.clone()
+        state.place[0, 3:7] = torch.stack([c, c * 0, c * 0, s])
+        away = torch.tensor(turn + 0.5)
+        state.flag_x, state.flag_y = 3 * away.cos()[None, None], 3 * away.sin()[None, None]
+        state.speed = state.speed.clone()
+        state.speed[0, :2] = torch.stack([torch.tensor(turn).cos(), torch.tensor(turn).sin()])
+        seen.append(env.see(state)["walker"])
+    for part in seen[0]:
+        assert torch.allclose(seen[0][part], seen[1][part], atol=1e-5), part
+    assert seen[0]["balance"][0, 0, 4:7].tolist() == pytest.approx([1, 0, 0], abs=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_the_walker_moves_alike_on_cpu_and_gpu(tmp_path: Path) -> None:
+    pytest.importorskip("mujoco_warp")
+    here = world("walker", tmp_path, 8, legs=4)
+    there = make("walker", 8, {"device": "cuda", "legs": 4}, tmp_path)
+    places: list[torch.Tensor] = []
+    for env in (here, there):
+        inside: Any = env
+        inside.reset(torch.arange(8, device=env.device))
+        motors = torch.zeros(8, 1, 12, device=env.device)
+        for tick in range(20):
+            motors[:, :, ::3] = 0.5 if tick > 5 else 0.0
+            inside.step({"walker": {"motors": motors}})
+        places.append(inside._state.place.cpu())
+    assert torch.allclose(places[0], places[1], atol=0.02)
+
+
+def test_a_world_without_its_library_says_how_to_get_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "mujoco", None)
+    monkeypatch.delitem(sys.modules, "worldlearner.kit.physics", raising=False)
+    templates.copy("walker", tmp_path / "walker")
+    with pytest.raises(LookupError, match="uv sync --extra physics") as error:
+        find("walker", tmp_path)
+    assert "world.py" in str(blame(error.value))
+
+
+def test_ordering_by_dice_is_a_shuffle() -> None:
+    zero = torch.zeros(400, dtype=torch.int64)
+    order = Dice(torch.arange(400), zero, zero).uniform(0, 1, 5).argsort(1)
+    assert torch.equal(order.sort(1).values, torch.arange(5).expand(400, -1))
+    assert bool(((order[:, 0, None] == torch.arange(5)).float().mean(0) > 0.12).all())

@@ -2,6 +2,8 @@
 
 from .frame import (
     NOBODY,
+    Color,
+    Form,
     HasScene,
     Kind,
     SceneDescription,
@@ -18,6 +20,8 @@ from .stream import Reader, Stream, Update
 __all__ = [
     "NOBODY",
     "BadReplay",
+    "Color",
+    "Form",
     "HasScene",
     "Kind",
     "Reader",

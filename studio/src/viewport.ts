@@ -63,6 +63,8 @@ export class Viewport {
   playing = true;
   speed = 1;
   loop = true;
+  /** Move along with the agent, in the scenes that name one. */
+  follow = true;
   /** Called after each drawing, with the frame that is shown and how long drawing took. */
   onDraw: (frame: Frame | null, milliseconds: number) => void = () => {};
   /** Called when the end is reached and `loop` is off. */
@@ -88,6 +90,8 @@ export class Viewport {
   /** The longest side of the scene. */
   private size = 1;
   private last = 0;
+  /** Where the followed agent was when the camera last moved along. */
+  private focus: T.Vector3 | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -156,14 +160,23 @@ export class Viewport {
     const size = box.getSize(new T.Vector3());
     const middle = box.getCenter(new T.Vector3());
     const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
-    const [tall, deep] = above ? [size.y, size.z] : [size.z, size.y];
-    const distance = Math.max(tall, size.x / this.camera.aspect, 0.1) * (0.62 / half) + deep / 2;
+    this.focus = null;
     const from = above
       ? new T.Vector3(0, -0.3, 1)
       : dimensions === 2
         ? new T.Vector3(0, -1, 0.2)
         : new T.Vector3(0.55, -1, 0.6);
-    this.camera.position.copy(middle).addScaledVector(from.normalize(), distance);
+    from.normalize();
+    // So far away that every corner is in the picture, with a little room around it.
+    const right = new T.Vector3().crossVectors(this.camera.up, from).normalize();
+    const up = new T.Vector3().crossVectors(from, right);
+    let distance = 0.1;
+    for (let i = 0; i < 8; i++) {
+      const corner = new T.Vector3(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(0.56);
+      const across = Math.max(Math.abs(corner.dot(right)) / this.camera.aspect, Math.abs(corner.dot(up)));
+      distance = Math.max(distance, across / half + corner.dot(from));
+    }
+    this.camera.position.copy(middle).addScaledVector(from, distance);
     this.controls.target.copy(middle);
     this.controls.update();
     const reach = Math.max(size.x, size.y, size.z);
@@ -237,12 +250,33 @@ export class Viewport {
         }
       }
     }
+    const passed = this.playing && this.last ? (now - this.last) / 1000 : Infinity;
     this.last = this.playing ? now : 0;
     const shown = this.place();
+    if (shown) this.moveAlong(shown, passed * this.speed);
     this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began);
     if (this.playing && this.replay && this.request === 0) this.wake();
   };
+
+  /** Keep the followed agent in the middle, smoothly while playing and at once after a jump. */
+  private moveAlong(frame: Frame, seconds: number) {
+    const { scene } = this.replay!;
+    const kind = this.follow && scene.follow ? scene.kinds.findIndex(({ name }) => name === scene.follow) : -1;
+    const k = this.parts.findIndex((part) => part.kind === kind);
+    if (k < 0 || !frame.kind.includes(kind)) return;
+    this.parts[k]!.mesh.getMatrixAt(0, M);
+    const to = new T.Vector3().setFromMatrixPosition(M).setZ(0);
+    // At first the scene is framed around its middle.
+    const at = (this.focus ??= new T.Vector3(this.controls.target.x, this.controls.target.y, 0));
+    const far = to.distanceTo(at) > this.size;
+    const by = to.sub(at).multiplyScalar(far || seconds > 1 ? 1 : 1 - Math.exp(-5 * seconds));
+    if (by.length() < this.size * 1e-5) return;
+    at.add(by);
+    for (const moved of [this.camera.position, this.controls.target, this.light.position, this.light.target.position])
+      moved.add(by);
+    this.controls.update();
+  }
 
   /** Put every entity where it is now, and return the frame before that moment. */
   private place(): Frame | null {
@@ -297,7 +331,8 @@ export class Viewport {
 function marksOf({ frames, events, scene }: Replay): { time: number; at: T.Vector3 }[] {
   const byTick = new Map(frames.map((frame) => [frame.tick, frame]));
   return events.flatMap(({ tick, who }) => {
-    const frame = byTick.get(tick);
+    // Whoever died in this tick is only in the frame before it.
+    const frame = [byTick.get(tick), byTick.get(tick - 1)].find((f) => f?.entity.includes(who));
     const i = frame ? frame.entity.indexOf(who) : -1;
     if (!frame || i < 0) return [];
     const middle = scene.kinds[frame.kind[i]!]?.shapes[0]?.[2] ?? [0, 0, 0];

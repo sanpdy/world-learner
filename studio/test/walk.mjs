@@ -134,6 +134,19 @@ try {
   await page.locator("header").click({ position: { x: 400, y: 10 } });
   await page.evaluate("document.activeElement.blur()");
 
+  for (const template of ["minichess", "village", "walker"]) {
+    await page.keyboard.press("w");
+    await page.getByPlaceholder("my_world").fill(`my_${template}`);
+    await page.getByLabel("start from").selectOption(template);
+    await button("Make it").click();
+    await page.getByText(`my_${template} as it is now, played at random`).waitFor({ timeout: 60_000 });
+    await page.getByText(/No problems found/).waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(500);
+    await picture(`12-${template}`);
+    await page.evaluate("document.activeElement.blur()");
+    say(`the template ${template} plays`);
+  }
+
   await page.keyboard.press("2");
   await page.getByText("edited since").waitFor();
   say("the Run says that its world has changed");

@@ -1,0 +1,16 @@
+{
+  "environment": {
+    "worlds": 512
+  },
+  "steps": 6000000,
+  "checkpoint_every": 250000,
+  "ppo": {
+    "ticks": 64,
+    "epochs": 4,
+    "batches": 8,
+    "rate": 0.0007,
+    "discount": 0.99,
+    "entropy": 0.01,
+    "hidden": [256, 256]
+  }
+}

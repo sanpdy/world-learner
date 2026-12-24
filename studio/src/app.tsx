@@ -49,6 +49,7 @@ export function App() {
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useKept("speed", 1);
   const [loop, setLoop] = useKept("loop", true);
+  const [follow, setFollow] = useKept("follow", true);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
   const [window_, setWindow] = useState<"palette" | "keys" | "world" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
@@ -201,7 +202,8 @@ export function App() {
     { menu: "View", label: "Runs panel", checked: panels.left, apart: true, run: () => setPanels({ ...panels, left: !panels.left }) },
     { menu: "View", label: "Inspector", checked: panels.right, run: () => setPanels({ ...panels, right: !panels.right }) },
     { menu: "View", label: "Lower panel", checked: panels.lower, run: () => setPanels({ ...panels, lower: !panels.lower }) },
-    { menu: "View", label: "Frame the whole scene", keys: "F", apart: true, run: () => view.current?.frameAll() },
+    { menu: "View", label: "Follow the agent", keys: "L", checked: follow, apart: true, run: () => setFollow(!follow) },
+    { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: playing ? "Pause" : "Play", keys: "Space", run: () => setPlaying(!playing) },
     { menu: "Playback", label: "Restart", keys: "R", run: () => frame.current && view.current?.seek(replay!.frames[0]!.tick) },
     { menu: "Playback", label: "Step back", keys: ",", run: () => jump(-1) },
@@ -256,7 +258,7 @@ export function App() {
           replay={replay}
           hint={building ? "Playing the world for the first time" : hint(run, runs, watched)}
           caption={building ? playedBy(building, preview) : caption(run, watched, picked)}
-          {...{ playing, speed, loop, setPlaying, view, frame }}
+          {...{ playing, speed, loop, follow, setPlaying, view, frame }}
         />
         {panels.right &&
           (mode === "Build" ? (
@@ -431,6 +433,7 @@ function Stage(props: {
   playing: boolean;
   speed: number;
   loop: boolean;
+  follow: boolean;
   setPlaying: (playing: boolean) => void;
   view: React.RefObject<Viewport | null>;
   frame: React.RefObject<Frame | null>;
@@ -468,8 +471,9 @@ function Stage(props: {
   useEffect(() => view.current?.show(replay), [replay, view]);
   useEffect(() => view.current?.play(props.playing), [props.playing, view]);
   useEffect(() => {
-    if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop });
-  }, [props.speed, props.loop, view]);
+    if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow });
+    view.current?.wake();
+  }, [props.speed, props.loop, props.follow, view]);
 
   return (
     <section className="stage" aria-label="Viewport">
@@ -558,7 +562,10 @@ function Curves({ known, watched, onStep }: { known: Known[]; watched: number | 
   const groups = Object.keys(known[0]!.detail.world?.groups ?? {});
   const wanted = [
     ...groups.flatMap((group) => [
-      [`${group}/return`, "Return per episode, while exploring"],
+      // Rivals always break even among themselves, so that curve would be flat.
+      known.some(({ metrics }) => metrics.series[`${group}/against_random`])
+        ? [`${group}/against_random`, "Return against random play"]
+        : [`${group}/return`, "Return per episode, while exploring"],
       [`${group}/length`, "Episode length in ticks"],
       [`${group}/entropy`, "Entropy: how undecided it is"],
     ]),
@@ -596,12 +603,13 @@ function Results(props: {
   );
   if (!rows.length)
     return <p className="note">Nothing is measured yet. Choose a Checkpoint on the timeline and evaluate it on the right.</p>;
+  const rivals = rows.some(({ evaluation }) => evaluation.compared?.["against random"]);
   rows.sort((a, b) => b.evaluation.step - a.evaluation.step || a.detail.id.localeCompare(b.detail.id));
   return (
     <table>
       <thead>
         <tr>
-          {["Run", "Checkpoint", "Agents", "Average return", "At random", "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
+          {["Run", "Checkpoint", "Agents", "Average return", "All at random", ...(rivals ? ["Against random"] : []), "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
             <th key={h}>{h}</th>
           ))}
         </tr>
@@ -620,6 +628,7 @@ function Results(props: {
               <b>{mean(returns).toFixed(1)}</b>
             </td>
             <td>{evaluation.compared?.random?.[group]?.return.toFixed(1)}</td>
+            {rivals && <td>{evaluation.compared?.["against random"]?.[group]?.return.toFixed(1)}</td>}
             <td>{spread(returns).toFixed(1)}</td>
             <td>{Math.min(...returns).toFixed(1)}</td>
             <td>{Math.max(...returns).toFixed(1)}</td>
@@ -725,7 +734,7 @@ function World({ world, preview, weights }: { world: Detail["world"] | undefined
   ) : null;
   if (!groups.length)
     return troubles ?? <p className="note">What agents see, do and are rewarded for appears here once {preview === undefined ? "a Run has started" : "the world was played"}.</p>;
-  const tables = groups.map(([name, group]) => (
+  const tables = groups.map(([name, group], i) => (
     <div className="columns" key={name}>
       <div>
         <h2>
@@ -745,7 +754,7 @@ function World({ world, preview, weights }: { world: Detail["world"] | undefined
         {Object.entries(group.action).map(([part, { options, size, low, high }]) => (
           <div className="kv" key={part}>
             <span>{part}</span>
-            <span>{options ? `one of ${options.join(", ")}` : `${size} numbers from ${low} to ${high}`}</span>
+            <span>{options ? `one of ${options.length > 12 ? `${options.length}: ` : ""}${options.slice(0, 12).join(", ")}${options.length > 12 ? " and so on" : ""}` : `${size} numbers from ${low} to ${high}`}</span>
           </div>
         ))}
       </div>
@@ -759,8 +768,8 @@ function World({ world, preview, weights }: { world: Detail["world"] | undefined
             </span>
           </div>
         ))}
-        {preview?.player?.misfit && <p className="note">The trained policy does not fit any more: {preview.player.misfit}.</p>}
-        {preview?.checked && !preview.problems.length && (
+        {i === 0 && preview?.player?.misfit && <p className="note">The trained policy does not fit any more: {preview.player.misfit}.</p>}
+        {i === 0 && preview?.checked && !preview.problems.length && (
           <p className="note">✓ No problems found{preview.endings ? ` in ${preview.endings} finished episodes` : ", but no episode ended while checking"}.</p>
         )}
       </div>

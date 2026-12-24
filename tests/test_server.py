@@ -14,9 +14,11 @@ pytest.importorskip("gymnasium")
 
 from starlette.testclient import TestClient
 
+from worldlearner.kit import templates
 from worldlearner.runs import Run, Status
 from worldlearner.scene import Replay
 from worldlearner.server import make_app
+from worldlearner.server.previews import Previews
 
 TOKEN = "a-token"
 HERE = "http://127.0.0.1:8000"
@@ -138,8 +140,8 @@ def test_names_cannot_leave_the_folder_of_runs(tmp_path: Path) -> None:
 
 def test_a_world_is_made_and_shown(tmp_path: Path) -> None:
     api = Api(tmp_path)
-    assert "tick-2d" in api.get("/api/worlds").json()["templates"]
-    new = {"name": "game", "template": "tick-2d"}
+    assert "runner" in api.get("/api/worlds").json()["templates"]
+    new = {"name": "game", "template": "runner"}
     made = api.post("/api/worlds", json=new).json()
     assert Path(made["folder"]) == tmp_path / "game"
     assert api.post("/api/worlds", json=new).status_code == 409
@@ -189,3 +191,25 @@ def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:
     assert run.status() is Status.RUNNING
     run.ask_to_stop()
     wait_for(lambda: run.status() is Status.STOPPED)
+
+
+def test_two_studios_do_not_show_each_other_s_previews(tmp_path: Path) -> None:
+    for world in ("one", "two"):
+        templates.copy("runner", tmp_path / world)
+    code = tmp_path / "two" / "world.py"
+    text = code.read_text(encoding="utf-8")
+    code.write_text(text.replace("HEARTS = 3", "HEARTS = 5"), encoding="utf-8")
+    both = {world: Previews(tmp_path / "runs", tmp_path) for world in ("one", "two")}
+    try:
+        for world, studio in both.items():
+            wait_for(lambda s=studio, w=world: s.ask(w, {}).get("checked"))
+        shown = [studio.ask(world, {})["replay"] for world, studio in both.items()]
+        hearts: list[float] = []
+        for (world, studio), name in zip(both.items(), shown, strict=True):
+            with Replay(studio.replay(world, name)) as replay:
+                runner = replay.description.kinds[3]
+                hearts.append(runner.values[0].high)
+        assert hearts == [3, 5]
+    finally:
+        for studio in both.values():
+            studio.close()

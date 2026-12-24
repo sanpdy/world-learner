@@ -194,17 +194,44 @@ def train(
                 if learner.step == before:
                     raise RuntimeError(f"no agent acted during {training.ppo.ticks} ticks")
                 values["steps_per_second"] = (learner.step - before) / (time.perf_counter() - began)
-                writer.metrics(learner.step, values)
-                report(learner.step, values)
                 # Counted from 0, so that resuming does not move the later Checkpoints.
                 every = training.checkpoint_every
-                if learner.step // every > saved // every or learner.step >= training.steps:
+                due = learner.step // every > saved // every or learner.step >= training.steps
+                if due or before == 0:
+                    values |= _against_random(run, training, learner.policies)
+                writer.metrics(learner.step, values)
+                report(learner.step, values)
+                if due:
                     writer.checkpoint(learner.step, *learner.saved())
                     sampler.record(learner.step, learner.policies)
                     saved = learner.step
         finally:
             env.close()
     return Status.FINISHED
+
+
+def _against_random(run: Run, training: Training, policies: ModuleDict) -> dict[str, float]:
+    """How rivals do against others that act at random. Among themselves they always break even."""
+    place = training.environment
+    env = make(place.name, 32, place.settings, run.code)
+    try:
+        rivals = [name for name, group in env.spec.groups.items() if group.rivals]
+        if not rivals:
+            return {}
+        device = next(policies.parameters()).device  # maybe not where so few worlds run
+        draws = [
+            torch.Generator(device).manual_seed(int(seeds(run.seed, what, 1)[0]))
+            for what in ("progress", "progress of the others")
+        ]
+        starts = seeds(run.seed, "progress worlds", env.num_worlds)
+        played = play(env, policies_by_group(policies), starts, random=draws[0], others=draws[1])
+        return {
+            f"{name}/against_random": statistics.fmean(played.returns[name])
+            for name in rivals
+            if played.returns[name]
+        }
+    finally:
+        env.close()
 
 
 def described(spec: EnvSpec) -> dict[str, Any]:
@@ -277,6 +304,9 @@ def evaluate(
         if compare:
             other = play(env, watching, starts, random=None if sample else draw())
             compared["most likely" if sample else "sampled"] = summary(other._asdict())
+            if any(group.rivals for group in env.spec.groups.values()):
+                against = play(env, watching, starts, random=random, others=draw())
+                compared["against random"] = summary(against._asdict())
             for policy in watching.values():
                 policy.forget()
             compared["random"] = summary(play(env, watching, starts, random=draw())._asdict())

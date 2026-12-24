@@ -1,5 +1,6 @@
 """Measuring a policy without teaching it."""
 
+import copy
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, cast
 
@@ -30,16 +31,27 @@ def play(
     random: torch.Generator | None = None,
     limit: int = 100_000,
     after_step: Callable[[], None] = lambda: None,
+    others: torch.Generator | None = None,
 ) -> Played:
     """Play one episode in every world, and count every agent that took part.
 
     Exactly one episode each, because stopping after a number of episodes would favour short ones.
     Without `random` the policies always choose the most likely action.
+    With `others`, only one agent of each group follows its policy, in every world another slot. The
+    rest act at random and are not counted.
     `after_step` is called after the reset and after every step, for example to record the scene.
     """
     device = next(iter(next(iter(policies.values())).parameters())).device
+    aimless = {name: copy.deepcopy(policy) for name, policy in policies.items()} if others else {}
+    for policy in aimless.values():
+        policy.forget()
     ready = env.reset(seeds.to(env.device))
     after_step()
+    chosen = {
+        name: torch.arange(env.num_worlds, device=env.device)[:, None] % group.slots
+        == torch.arange(group.slots, device=env.device)
+        for name, group in env.spec.groups.items()
+    }
     open_worlds = torch.ones(env.num_worlds, dtype=torch.bool, device=env.device)
     failed = 0
     reward = {k: torch.zeros_like(r.occupant, dtype=torch.float64) for k, r in ready.items()}
@@ -56,8 +68,12 @@ def play(
         for name, now in ready.items():
             seen = {k: v.to(device) for k, v in now.observation.items()}
             mask = {k: v.to(device) for k, v in (now.action_mask or {}).items()}
-            choice = policies[name].act(seen, mask, random)
-            sent = policies[name].to_env(choice.action)
+            sent = policies[name].to_env(policies[name].act(seen, mask, random).action)
+            if others:
+                rest = aimless[name].to_env(aimless[name].act(seen, mask, others).action)
+                for part, value in sent.items():
+                    mine = chosen[name].view(*chosen[name].shape, *[1] * (value.dim() - 2))
+                    sent[part] = value.where(mine.to(device), rest[part])
             actions[name] = {k: v.to(env.device) for k, v in sent.items()}
         step = env.step(actions)
         after_step()
@@ -66,6 +82,8 @@ def play(
         failed += int(error.sum())
         for name, out in step.outcome.items():
             counted = open_worlds[:, None] & (out.occupant >= 0)
+            if others:
+                counted = counted & chosen[name]
             reward[name] += out.reward.where(counted, 0)
             ticks[name] += counted
             parts[name] += out.reward_terms.where(counted[..., None], 0)

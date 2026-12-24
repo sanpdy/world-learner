@@ -48,6 +48,9 @@ class GroupSpec:
     observation: Mapping[str, Field]
     action: Mapping[str, Discrete | Continuous]
     reward_terms: tuple[str, ...] = ("reward",)
+    rivals: bool = False
+    """They play against each other, so what they earn on average does not show how good they are.
+    Then one of them is also measured against others that act at random."""
 
 
 @dataclasses.dataclass(frozen=True)
