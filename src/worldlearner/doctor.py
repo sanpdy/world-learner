@@ -26,7 +26,7 @@ def _gpu() -> str:
     try:
         torch = importlib.import_module("torch")
     except ImportError:
-        return "unknown: PyTorch is not installed (uv sync --all-extras)"
+        return "unknown: PyTorch is not installed (uv sync --extra cuda, or cpu)"
     if not torch.cuda.is_available():
         return "none visible to PyTorch"
     properties = torch.cuda.get_device_properties(0)

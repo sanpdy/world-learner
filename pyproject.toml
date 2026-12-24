@@ -6,7 +6,8 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2.0"]
 
 [project.optional-dependencies]
-train = ["torch>=2.16"]
+cpu = ["torch>=2.16"]
+cuda = ["torch>=2.16"]
 physics = ["mujoco>=4.2", "mujoco-warp>=4.2", "warp-lang>=1.20"]
 
 [project.scripts]
@@ -19,8 +20,19 @@ dev = ["pyright", "pytest", "ruff"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+
 [tool.uv.sources]
-torch = { index = "pytorch-cuda" }
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cuda", extra = "cuda" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cuda"
@@ -40,6 +52,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
 [tool.pyright]
 include = ["src", "tests", "scripts"]
 typeCheckingMode = "strict"
+reportUnknownMemberType = false  # PyTorch leaves some of its own methods untyped
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

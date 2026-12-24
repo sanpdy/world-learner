@@ -1,0 +1,71 @@
+"""The contract for worlds that tick: every world advances together, one step at a time.
+
+Tensors are shaped `[worlds, slots, ...]` on the environment's device. They are read-only and valid
+until the next `step`; whoever wants to keep one copies it.
+"""
+
+from collections.abc import Mapping
+from typing import NamedTuple, Protocol
+
+import torch
+from torch import Tensor
+
+from .spec import EnvSpec, Tensors
+
+
+class Ready(NamedTuple):
+    """What a group needs in order to act now."""
+
+    observation: Tensors
+    active: Tensor
+    """Someone is here and must act. An agent waiting for its turn is present but not active."""
+    occupant: Tensor
+    """Who is in each slot, or EMPTY. An identity is never used twice in the same world."""
+    is_first: Tensor
+    """This agent has not acted before, so recurrent state must be cleared."""
+    action_mask: Tensors | None = None
+    """For each discrete part, which options are legal: `[worlds, slots, options]`."""
+
+
+class Outcome(NamedTuple):
+    """What the last step led to, for the agents that were present before it."""
+
+    occupant: Tensor
+    reward: Tensor
+    reward_terms: Tensor
+    """`[worlds, slots, terms]`, in the order the group declares. They add up to `reward`."""
+    terminated: Tensor
+    """Final for this agent: the future is worth nothing. Wins if both endings are set."""
+    truncated: Tensor
+    """Cut off: the future still had value, estimated from `successor`."""
+    successor: Tensors
+    """What the agent would have seen next, always from before any reset or refill.
+
+    So it can differ from the next observation of an agent that goes on beside a newcomer."""
+    successor_valid: Tensor
+
+
+class Step(NamedTuple):
+    outcome: Mapping[str, Outcome]
+    ready: Mapping[str, Ready]
+    """From after any reset: a finished world has already started its next episode."""
+    world_ended: Tensor
+    world_error: Tensor
+    """0, or a nonzero code when the simulator ran out of room or produced a bad number."""
+    elapsed_ticks: Tensor
+    """Ticks since each world's current episode began, so 0 in a world that just reset."""
+
+
+class DenseEnv(Protocol):
+    @property
+    def spec(self) -> EnvSpec: ...
+    @property
+    def num_worlds(self) -> int: ...
+    @property
+    def device(self) -> torch.device: ...
+    def reset(self, seeds: Tensor) -> Mapping[str, Ready]:
+        """Start every world. `seeds` holds one int64 per world."""
+        ...
+
+    def step(self, actions: Mapping[str, Tensors]) -> Step: ...
+    def close(self) -> None: ...
