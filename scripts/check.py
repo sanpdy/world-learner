@@ -14,7 +14,9 @@ CHECKS = {
 def main() -> int:
     # The checks only read the source, so they can run at the same time.
     running = {
-        name: subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        name: subprocess.Popen(
+            [sys.executable, "-m", *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
         for name, command in CHECKS.items()
     }
     failed: list[str] = []
