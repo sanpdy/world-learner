@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = ["numpy>=2.0"]
 
 [project.optional-dependencies]
-train = ["torch>=2.16", "torchrl", "tensordict"]
+train = ["torch>=2.16"]
 physics = ["mujoco>=4.2", "mujoco-warp>=4.2", "warp-lang>=1.20"]
 
 [project.scripts]

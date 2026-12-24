@@ -5,7 +5,7 @@ import importlib.metadata
 import platform
 from collections.abc import Iterator
 
-PACKAGES = ("numpy", "torch", "torchrl", "warp-lang", "mujoco", "mujoco-warp")
+PACKAGES = ("numpy", "torch", "warp-lang", "mujoco", "mujoco-warp")
 
 
 def host_kind() -> str:
