@@ -22,7 +22,10 @@ def main() -> int:
         output, _ = process.communicate()
         if process.returncode:
             failed.append(name)
-            print(f"--- {name}\n{output.decode(errors='replace')}")
+            print(f"--- {name}", flush=True)
+            # Raw bytes: the Windows console encoding cannot print everything the tools report.
+            sys.stdout.buffer.write(output)
+            sys.stdout.flush()
     print("failed: " + ", ".join(failed) if failed else "all checks passed")
     return bool(failed)
 
