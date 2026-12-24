@@ -25,5 +25,4 @@ MUJOCO_LOG.TXT
 # Secrets and local settings
 .env
 .env.*
-.claude/settings.local.json
 /studio/dist/

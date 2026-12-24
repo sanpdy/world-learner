@@ -48,7 +48,7 @@ explicit = true
 
 [tool.ruff]
 line-length = 100
-extend-exclude = [".agents", ".claude", "*.md"]
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
