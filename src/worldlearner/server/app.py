@@ -17,11 +17,12 @@ from typing import Any, cast
 import uvicorn
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
 from worldlearner.runs import Run, Status, presets
@@ -30,6 +31,14 @@ from .jobs import Jobs, Refused
 
 STATIC = Path(__file__).parent / "static"
 LOCAL = ("127.0.0.1", "localhost")
+
+HEADERS = {
+    # The page may load only its own files and talk only to this server.
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 type Handler = Callable[[Request], Awaitable[Response]]
 
@@ -44,7 +53,13 @@ class Guard:
         if scope["type"] == "http" and (refusal := self._refusal(Request(scope))):
             await refusal(scope, receive, send)
         elif scope["type"] != "websocket":  # there are none yet, so nobody should open one
-            await self._app(scope, receive, send)
+
+            async def send_safely(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message).update(HEADERS)
+                await send(message)
+
+            await self._app(scope, receive, send_safely)
 
     def _refusal(self, request: Request) -> Response | None:
         if request.url.hostname not in LOCAL:
@@ -91,6 +106,7 @@ def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starle
             "parent": run.parent._asdict() if run.parent else None,
             "config": run.config,
             "provenance": run.provenance,
+            "world": run.world,
             "events": run.events(),
             "checkpoints": [checkpoint.step for checkpoint in run.checkpoints()],
             "evaluations": run.evaluations(),

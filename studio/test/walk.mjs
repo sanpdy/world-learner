@@ -1,0 +1,120 @@
+/** Uses the Studio as a person would, from an empty folder. `node test/walk.mjs [folder for pictures]` */
+
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright";
+
+const pictures = process.argv[2];
+const root = mkdtempSync(join(tmpdir(), "studio-"));
+const python = process.env.PYTHON ?? "python";
+const server = spawn(python, ["-m", "worldlearner", "studio", "--no-browser", `--root=${root}`], {
+  stdio: ["ignore", "pipe", "inherit"],
+});
+const address = await new Promise((found, failed) => {
+  server.stdout.once("data", (text) => found(String(text).trim()));
+  server.once("exit", () => failed(new Error("the server did not start")));
+});
+
+process.once("SIGTERM", () => (server.kill(), process.exit(1)));
+const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] }).catch((error) => {
+  server.kill();
+  throw error;
+});
+const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
+const problems = [];
+page.on("pageerror", (error) => problems.push(error.message));
+page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+const began = Date.now();
+const say = (text) => console.log(`${((Date.now() - began) / 1000).toFixed(1).padStart(5)} s  ${text}`);
+const picture = async (name) => pictures && (await page.screenshot({ path: join(pictures, `${name}.png`) }));
+const button = (name, exact = false) => page.getByRole("button", { name, exact });
+const must = (ok, text) => {
+  if (!ok) throw new Error(text);
+  say(text);
+};
+
+try {
+  await page.goto(address);
+  await button("Start Run").waitFor();
+  must(!page.url().includes("#"), "the token is gone from the address");
+  await page.getByLabel("steps", { exact: true }).fill("60000");
+  await page.getByLabel("checkpoint every").fill("10000");
+  await picture("1-build");
+  await button("Start Run").click();
+  await page.getByText(/Checkpoint .*, sample episode/).waitFor({ timeout: 60_000 });
+  say("the first Checkpoint can be watched");
+  await page.waitForFunction(() => document.querySelectorAll(".track s").length > 3, null, { timeout: 60_000 });
+  await picture("2-train");
+  await page.locator("footer", { hasText: "finished at step" }).waitFor({ timeout: 90_000 });
+  await page.locator(".at", { hasText: "Checkpoint 60," }).waitFor();
+  say("training finished");
+
+  await page.keyboard.press("[");
+  await page.locator(".at", { hasText: "Checkpoint 50," }).waitFor();
+  await page.keyboard.press("Space");
+  const tick = () => page.getByLabel("Position in the episode").inputValue();
+  await page.waitForTimeout(200);
+  const before = await tick();
+  await page.waitForTimeout(300);
+  must((await tick()) === before, "paused");
+  await page.keyboard.press(".");
+  await page.waitForTimeout(100);
+  must(Number(await tick()) === Number(before) + 1, "one tick forward");
+  await page.keyboard.press("Space");
+
+  await page.keyboard.press("3");
+  await page.getByLabel("episodes", { exact: true }).fill("20");
+  await button("Evaluate this Checkpoint").click();
+  await page.locator("tbody tr").waitFor({ timeout: 60_000 });
+  await button("Watch episode 1").click();
+  await page.getByText(/evaluation episode 1/).waitFor();
+  say("evaluated, and an episode of it is shown");
+  await picture("3-evaluate");
+
+  await page.keyboard.press("4");
+  await page.getByText("pole lean").waitFor();
+  await picture("4-play");
+
+  await page.keyboard.press("2");
+  await page.getByLabel("reward", { exact: true }).fill("0.5");
+  await page.getByLabel("steps", { exact: true }).fill("20000");
+  await button("Fork with 2 changes").click();
+  await page.locator(".left .row").nth(1).waitFor({ timeout: 60_000 });
+  await page.locator("footer", { hasText: "finished at step" }).waitFor({ timeout: 60_000 });
+  await button(/^Compare/).first().click();
+  await page.waitForTimeout(1500);
+  say("forked, trained and compared");
+  await picture("5-fork");
+
+  await button("Run", true).click();
+  await page.getByRole("menuitem", { name: "New Run" }).waitFor();
+  await picture("6-menu");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill("speed 2");
+  await page.keyboard.press("Enter");
+  await button("2×", true).waitFor();
+  say("a command from the palette works");
+
+  await page.keyboard.press("2");
+  await page.getByLabel("rate", { exact: true }).fill("fast");
+  await button("Fork with 1 change").click();
+  await page.getByText(/rate must be float/).waitFor({ timeout: 60_000 });
+  say("a mistake is explained");
+
+  server.kill();
+  await page.getByText("The Studio server is not answering").waitFor({ timeout: 10_000 });
+  say("a lost server is noticed");
+  const unexpected = problems.filter((p) => !/409|ERR_CONNECTION|Failed to fetch/.test(p));
+  must(!unexpected.length, `no errors in the page ${unexpected.join("\n")}`);
+} catch (error) {
+  await picture("failed");
+  console.error(error, problems);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  server.kill();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}

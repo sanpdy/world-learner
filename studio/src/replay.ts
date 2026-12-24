@@ -1,0 +1,111 @@
+/** Reads .wlreplay files. The format is described in src/worldlearner/scene/replay.py. */
+
+export type Shape = [form: "box" | "sphere" | "capsule" | "cylinder", size: number[], position: number[]];
+export type Value = [name: string, low: number, high: number];
+
+export interface Scene {
+  dimensions: 2 | 3;
+  seconds_per_tick: number;
+  low: [number, number, number];
+  high: [number, number, number];
+  kinds: { name: string; shapes: Shape[]; values: Value[] }[];
+  numbers: Value[];
+}
+
+export interface SceneEvent {
+  tick: number;
+  name: string;
+  who: number;
+  other: number;
+  text: string;
+}
+
+export interface Frame {
+  tick: number;
+  final: boolean;
+  entity: Int32Array;
+  kind: Int32Array;
+  position: Float32Array;
+  rotation: Float32Array;
+  values: Float32Array;
+  numbers: Float32Array;
+}
+
+export interface Replay {
+  scene: Scene;
+  frames: Frame[];
+  events: SceneEvent[];
+  /** How many values each entity has in `Frame.values`. */
+  width: number;
+}
+
+const VERSION = 1;
+
+async function unpack(packed: ArrayBuffer): Promise<ArrayBuffer> {
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Response(stream).arrayBuffer();
+}
+
+export async function readReplay(file: ArrayBuffer): Promise<Replay> {
+  const view = new DataView(file);
+  const text = new TextDecoder();
+  if (text.decode(file.slice(0, 8)) !== "WLREPLAY") throw new Error("this file is not a replay");
+  const version = view.getUint32(8, true);
+  if (version !== VERSION) throw new Error(`this replay has format ${version}, and the Studio reads ${VERSION}`);
+
+  let scene: Scene | undefined;
+  let width = 0;
+  const frames: Frame[] = [];
+  const events: SceneEvent[] = [];
+  for (let at = 12; at + 24 <= file.byteLength; ) {
+    const kind = text.decode(file.slice(at, at + 4));
+    const size = view.getUint32(at + 4, true);
+    at += 24;
+    if (at + size > file.byteLength) break; // the recording was cut short
+    const body = await unpack(file.slice(at, at + size));
+    at += size;
+    if (kind === "HEAD") {
+      scene = (JSON.parse(text.decode(body)) as { scene: Scene }).scene;
+      width = Math.max(0, ...scene.kinds.map((k) => k.values.length));
+    } else if (kind === "TICK" && scene) {
+      addBlock(body, scene, width, frames, events);
+    }
+  }
+  if (!scene || !frames.length) throw new Error("this replay holds no frames");
+  return { scene, frames, events, width };
+}
+
+function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[], events: SceneEvent[]) {
+  const length = new DataView(body).getUint32(0, true);
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(body, 4, length))) as {
+    frames: [tick: number, count: number, final: number][];
+    events: [frame: number, name: string, who: number, other: number, text: string][];
+  };
+  const total = head.frames.reduce((sum, [, count]) => sum + count, 0);
+  let at = 4 + length;
+  const integers = (count: number) => (at += count * 4, new Int32Array(body, at - count * 4, count));
+  const floats = (count: number) => (at += count * 4, new Float32Array(body, at - count * 4, count));
+  const entity = integers(total);
+  const kind = integers(total);
+  const position = floats(total * 3);
+  const rotation = floats(total * 4);
+  const values = floats(total * width);
+  const numbers = floats(head.frames.length * scene.numbers.length);
+  let from = 0;
+  head.frames.forEach(([tick, count, final], i) => {
+    const to = from + count;
+    frames.push({
+      tick,
+      final: final === 1,
+      entity: entity.subarray(from, to),
+      kind: kind.subarray(from, to),
+      position: position.subarray(from * 3, to * 3),
+      rotation: rotation.subarray(from * 4, to * 4),
+      values: values.subarray(from * width, to * width),
+      numbers: numbers.subarray(i * scene.numbers.length, (i + 1) * scene.numbers.length),
+    });
+    from = to;
+  });
+  for (const [frame, name, who, other, said] of head.events)
+    events.push({ tick: head.frames[frame]![0], name, who, other, text: said });
+}

@@ -11,7 +11,7 @@ from typing import Any
 import torch
 from torch.nn import ModuleDict
 
-from worldlearner.core import build, make, seeds
+from worldlearner.core import Discrete, EnvSpec, build, make, seeds
 from worldlearner.learn import PPO, PPOConfig, make_policies, play, policies_by_group
 from worldlearner.scene import Recording, SceneSource, scene_of
 
@@ -96,6 +96,7 @@ def train(
             raise Damaged(f"{run.id} is a Fork, and the policy it started from is damaged")
         place = training.environment
         env = make(place.name, place.worlds, place.settings)
+        writer.world(_described(env.spec))
         try:
             learner = PPO(
                 env,
@@ -135,6 +136,28 @@ def train(
         finally:
             env.close()
     return Status.FINISHED
+
+
+def _described(spec: EnvSpec) -> dict[str, Any]:
+    """The parts of a specification that help a person, as plain values."""
+    groups: dict[str, Any] = {}
+    for name, group in spec.groups.items():
+        actions = {
+            part: {"options": list(space.options)}
+            if isinstance(space, Discrete)
+            else {"size": space.size, "low": space.low, "high": space.high}
+            for part, space in group.action.items()
+        }
+        groups[name] = {
+            "slots": group.slots,
+            "observation": {
+                part: {"shape": list(field.shape), "meaning": field.meaning}
+                for part, field in group.observation.items()
+            },
+            "action": actions,
+            "reward_terms": list(group.reward_terms),
+        }
+    return {"name": spec.name, "max_ticks": spec.max_ticks, "groups": groups}
 
 
 def evaluate(

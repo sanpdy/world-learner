@@ -84,6 +84,7 @@ def test_a_run_is_trained_evaluated_and_forked(tmp_path: Path) -> None:
     assert (about["name"], about["seed"], about["checkpoints"]) == (given["name"], 3, [0, 256, 512])
     assert about["config"]["ppo"]["hidden"] == [8]
     assert [r["label"] for r in about["replays"]] == ["sample"] * 3
+    assert about["world"]["groups"]["agent"]["reward_terms"] == ["reward"]
     history = api.get(f"/api/runs/{run}/metrics").json()
     assert history["steps"] == [256, 512]
     assert len(history["series"]["agent/value_loss"]) == 2
@@ -118,11 +119,19 @@ def test_mistakes_are_explained(tmp_path: Path) -> None:
         ("", {**new, "seed": True}, 400, "seed must be given"),
         ("", [], 400, "JSON object"),
         ("/nothing/stop", {}, 404, "no Run nothing"),
-        ("/..%2F..%2Fx/stop", {}, 404, ""),
     ]
     for path, body, status, text in cases:
         answer = api.post(f"/api/runs{path}", json=body)
         assert (answer.status_code, text in answer.text) == (status, True), answer.text
+
+
+def test_names_cannot_leave_the_folder_of_runs(tmp_path: Path) -> None:
+    (tmp_path / "secret").write_text("secret")
+    api = Api(tmp_path / "runs")
+    for path in ("/api/runs/..%2Fsecret", "/api/runs/../secret", "/..%2F..%2Fsecret"):
+        answer = api.get(path)
+        assert answer.status_code == 404
+        assert "secret" not in answer.text.replace("..%2Fsecret", "").replace("../secret", "")
 
 
 def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:
@@ -140,10 +149,10 @@ def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:
         with urllib.request.urlopen(request, timeout=60) as answer:
             return answer.read().decode()
 
-    with pytest.raises(urllib.error.HTTPError, match="401"):
-        urllib.request.urlopen(address + "/api/runs", timeout=60)
-    long = b'{"preset": "cartpole", "seed": 0, "changes": {"steps": 100000000}}'
     try:
+        with pytest.raises(urllib.error.HTTPError, match="401"):
+            urllib.request.urlopen(address + "/api/runs", timeout=60)
+        long = b'{"preset": "cartpole", "seed": 0, "changes": {"steps": 100000000}}'
         run = Run(tmp_path / ask("/api/runs", long).split('"')[3])
         wait_for(lambda: len(run.metrics()) > 3)
     finally:

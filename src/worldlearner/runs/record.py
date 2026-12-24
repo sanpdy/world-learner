@@ -4,6 +4,7 @@
       run.json          identity, seed and parent; never changes
       config.json       the complete settings; never changes
       provenance.json   source, packages and machine; never changes
+      world.json        who acts, what they see and what is rewarded
       stop              there while somebody wants the Run to stop
       changes.patch     source changes that were not committed, if there were any
       events.jsonl      when each attempt started and how it ended
@@ -94,6 +95,12 @@ class Run:
     @property
     def provenance(self) -> dict[str, Any]:
         return files.read_json(self.folder / "provenance.json")
+
+    @property
+    def world(self) -> dict[str, Any] | None:
+        """What the environment said about itself, once the Run has started."""
+        path = self.folder / "world.json"
+        return files.read_json(path) if path.exists() else None
 
     def events(self) -> list[dict[str, Any]]:
         return list(files.read_log(self.folder / "events.jsonl"))
@@ -271,6 +278,9 @@ class Writer:
     def _event(self, kind: str, **more: Any) -> None:
         row = {"kind": kind, "time": _now(), "attempt": self.attempt, "step": self._last_step}
         files.append(self._events, row | more, durable=True)
+
+    def world(self, about: Mapping[str, Any]) -> None:
+        files.write_json(self.run.folder / "world.json", dict(about))
 
     def metrics(self, step: int, values: Mapping[str, float]) -> None:
         # JSON has no NaN or infinity, and a diverging loss is worth seeing, so those are text.

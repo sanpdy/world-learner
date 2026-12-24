@@ -156,6 +156,7 @@ def _fork(arguments: argparse.Namespace) -> int:
 def _evaluate(arguments: argparse.Namespace) -> int:
     from worldlearner.runs import launch
 
+    _use_few_threads()
     run = _find_run(arguments)
     results = launch.evaluate(
         run,
@@ -178,6 +179,13 @@ def _evaluate(arguments: argparse.Namespace) -> int:
         if results[problem]:
             print(f"{problem.replace('_', ' ')}: {results[problem]}")
     return 0
+
+
+def _use_few_threads() -> None:
+    """Networks this small do not gain from more, and would slow everything else down."""
+    import torch
+
+    torch.set_num_threads(min(4, torch.get_num_threads()))
 
 
 def _find_run(arguments: argparse.Namespace) -> "Run":
@@ -223,12 +231,9 @@ def _changed(config: dict[str, Any], changes: Sequence[str]) -> dict[str, Any]:
 
 def _work(run: "Run") -> int:
     """Train in the foreground. Ctrl+C finishes the update, saves and stops; twice stops at once."""
-    import torch
-
     from worldlearner.runs import launch
 
-    # Networks this small do not gain from more threads, and would keep every core busy.
-    torch.set_num_threads(min(4, torch.get_num_threads()))
+    _use_few_threads()
     print(run.id, flush=True)
     asked = False
 

@@ -8,6 +8,7 @@ __pycache__/
 # Node
 node_modules/
 dist/
+/src/worldlearner/server/static/
 
 # Training output: never in Git
 /runs/

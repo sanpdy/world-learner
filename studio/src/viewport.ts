@@ -1,0 +1,274 @@
+/** Draws a replay. Motion is interpolated between ticks, and nothing is drawn while nothing changes. */
+
+import * as T from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import type { Frame, Replay, Shape } from "./replay";
+
+const COLORS = ["#8b8280", "#d8cfca", "#c2455c", "#5b8fbf", "#c4912f", "#7d9a6c"];
+/** Seconds to rest on the last frame before starting again. */
+const REST = 0.8;
+
+interface Part {
+  kind: number;
+  mesh: T.InstancedMesh;
+  offset: T.Matrix4;
+}
+
+function geometry([form, size]: Shape): T.BufferGeometry {
+  const [a = 1, b = 1, c = 1] = size;
+  if (form === "box") return new T.BoxGeometry(a, b, c);
+  if (form === "sphere") return new T.SphereGeometry(a / 2, 24, 16);
+  const made =
+    form === "capsule"
+      ? new T.CapsuleGeometry(a / 2, Math.max(0, b - a), 8, 20)
+      : new T.CylinderGeometry(a / 2, a / 2, b, 24);
+  return made.rotateX(Math.PI / 2); // these stand along y in three.js, and along z here
+}
+
+/** Two by two floor tiles, quiet enough to stay behind everything. */
+function tiles(): T.Texture {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 256;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#302c2d";
+  g.fillRect(0, 0, 256, 256);
+  g.fillStyle = "#353132";
+  g.fillRect(0, 0, 128, 128);
+  g.fillRect(128, 128, 128, 128);
+  g.fillStyle = "#403b3c";
+  for (const at of [0, 128]) {
+    g.fillRect(at, 0, 1, 256);
+    g.fillRect(0, at, 256, 1);
+  }
+  const texture = new T.CanvasTexture(canvas);
+  texture.colorSpace = T.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = T.RepeatWrapping;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+export class Viewport {
+  playing = true;
+  speed = 1;
+  loop = true;
+  /** Called after each drawing, with the frame that is shown and how long drawing took. */
+  onDraw: (frame: Frame | null, milliseconds: number) => void = () => {};
+  /** Called when the end is reached and `loop` is off. */
+  onEnd: () => void = () => {};
+
+  private readonly renderer: T.WebGLRenderer;
+  private readonly stage = new T.Scene();
+  private readonly camera = new T.PerspectiveCamera(32, 1, 0.01, 2000);
+  private readonly controls: OrbitControls;
+  private readonly light = new T.DirectionalLight(0xfff4e6, 2.4);
+  private readonly floor: T.Mesh;
+  private readonly watcher: ResizeObserver;
+  private parts: Part[] = [];
+  private replay: Replay | null = null;
+  /** Seconds of simulated time since the first frame. */
+  private time = 0;
+  private request = 0;
+  private last = 0;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.stage.background = new T.Color("#1c191a");
+    this.camera.up.set(0, 0, 1);
+    this.light.castShadow = true;
+    this.light.shadow.mapSize.set(2048, 2048);
+    this.light.shadow.normalBias = 0.02;
+    this.stage.add(new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6), this.light, this.light.target);
+    this.floor = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshLambertMaterial({ map: tiles() }));
+    this.floor.receiveShadow = true;
+    this.stage.add(this.floor);
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.addEventListener("change", () => this.wake());
+    this.watcher = new ResizeObserver(() => this.resize());
+    this.watcher.observe(canvas.parentElement!);
+  }
+
+  get duration(): number {
+    const frames = this.replay?.frames;
+    if (!frames) return 0;
+    return (frames.at(-1)!.tick - frames[0]!.tick) * this.replay!.scene.seconds_per_tick;
+  }
+
+  /** Show another replay. The camera stays where it is if the scene is the same kind of place. */
+  show(replay: Replay | null) {
+    const same = JSON.stringify(replay?.scene) === JSON.stringify(this.replay?.scene);
+    this.replay = replay;
+    this.time = 0;
+    for (const { mesh } of this.parts) {
+      this.stage.remove(mesh);
+      mesh.geometry.dispose();
+      (mesh.material as T.Material).dispose();
+      mesh.dispose();
+    }
+    this.parts = [];
+    if (replay) {
+      const room = Math.max(...replay.frames.map((frame) => frame.entity.length));
+      replay.scene.kinds.forEach((kind, index) => {
+        const material = () => new T.MeshStandardMaterial({ color: COLORS[index % COLORS.length], roughness: 0.75 });
+        for (const shape of kind.shapes) {
+          const mesh = new T.InstancedMesh(geometry(shape), material(), room);
+          mesh.castShadow = mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+          const [x = 0, y = 0, z = 0] = shape[2];
+          this.parts.push({ kind: index, mesh, offset: new T.Matrix4().makeTranslation(x, y, z) });
+          this.stage.add(mesh);
+        }
+      });
+      if (!same) this.frameAll();
+    }
+    this.wake();
+  }
+
+  /** Point the camera at the whole scene. */
+  frameAll() {
+    if (!this.replay) return;
+    const { low, high, dimensions } = this.replay.scene;
+    const box = new T.Box3(new T.Vector3(...low), new T.Vector3(...high));
+    const size = box.getSize(new T.Vector3());
+    const middle = box.getCenter(new T.Vector3());
+    const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
+    const distance = Math.max(size.z, size.x / this.camera.aspect, 0.1) * (0.62 / half) + size.y / 2;
+    const from = dimensions === 2 ? new T.Vector3(0, -1, 0.2) : new T.Vector3(0.55, -1, 0.6);
+    this.camera.position.copy(middle).addScaledVector(from.normalize(), distance);
+    this.controls.target.copy(middle);
+    this.controls.update();
+    const reach = Math.max(size.x, size.y, size.z);
+    this.floor.position.set(middle.x, middle.y, low[2] - 0.011);
+    this.floor.scale.setScalar(reach * 40);
+    // Tiles of 1, 2, 5, 10, ... units, so that a scene is some ten of them wide whatever its size.
+    const unit = 10 ** Math.floor(Math.log10(reach / 8));
+    const tile = [1, 2, 5, 10].map((n) => n * unit).find((n) => n >= reach / 12)!;
+    ((this.floor.material as T.MeshLambertMaterial).map as T.Texture).repeat.setScalar((reach * 40) / (tile * 2));
+    this.stage.fog = new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
+    this.light.position.copy(middle).add(new T.Vector3(-0.4, -0.7, 1.2).multiplyScalar(reach * 1.5));
+    this.light.target.position.copy(middle);
+    const shadow = this.light.shadow.camera;
+    shadow.left = shadow.bottom = -reach;
+    shadow.right = shadow.top = reach;
+    shadow.far = reach * 5;
+    shadow.updateProjectionMatrix();
+    this.wake();
+  }
+
+  /** Jump to a tick and draw it. */
+  seek(tick: number) {
+    if (!this.replay) return;
+    this.time = (tick - this.replay.frames[0]!.tick) * this.replay.scene.seconds_per_tick;
+    this.wake();
+  }
+
+  play(playing: boolean) {
+    this.playing = playing;
+    this.last = 0;
+    if (playing && !this.loop && this.time >= this.duration) this.time = 0;
+    this.wake();
+  }
+
+  /** Draw once more, and go on as long as something moves. */
+  wake() {
+    this.request ||= requestAnimationFrame(this.draw);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.request);
+    this.request = -1;
+    this.watcher.disconnect();
+    this.controls.dispose();
+    this.show(null);
+    cancelAnimationFrame(this.request);
+    this.renderer.dispose();
+  }
+
+  private resize() {
+    const { clientWidth: width, clientHeight: height } = this.canvas.parentElement!;
+    if (!width || !height) return;
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.wake();
+  }
+
+  private draw = (now: number) => {
+    this.request = 0;
+    const began = performance.now();
+    if (this.playing && this.replay && this.last) {
+      // After a pause, such as a hidden tab, go on from here instead of jumping ahead.
+      this.time += Math.min(0.1, (now - this.last) / 1000) * this.speed;
+      if (this.time > this.duration + (this.loop ? REST * this.speed : 0)) {
+        this.time = this.loop ? 0 : this.duration;
+        if (!this.loop) {
+          this.playing = false;
+          this.onEnd();
+        }
+      }
+    }
+    this.last = this.playing ? now : 0;
+    const shown = this.place();
+    this.renderer.render(this.stage, this.camera);
+    this.onDraw(shown, performance.now() - began);
+    if (this.playing && this.replay && this.request === 0) this.wake();
+  };
+
+  /** Put every entity where it is now, and return the frame before that moment. */
+  private place(): Frame | null {
+    if (!this.replay) return null;
+    const { frames, scene } = this.replay;
+    const tick = frames[0]!.tick + Math.max(0, this.time) / scene.seconds_per_tick;
+    let low = 0;
+    let high = frames.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (frames[middle]!.tick <= tick + 1e-6) low = middle;
+      else high = middle - 1;
+    }
+    const a = frames[low]!;
+    const b = frames[low + 1] ?? a;
+    const part = b === a ? 0 : (tick - a.tick) / (b.tick - a.tick);
+    const later = sameOrder(a, b) ? null : new Map(Array.from(b.entity, (id, i) => [id, i]));
+    const used = this.parts.map(() => 0);
+    for (let i = 0; i < a.entity.length; i++) {
+      const j = later ? (later.get(a.entity[i]!) ?? -1) : i;
+      put(a, i, P, Q);
+      if (j >= 0 && part > 0) {
+        put(b, j, P2, Q2);
+        P.lerp(P2, part);
+        Q.slerp(Q2, part);
+      }
+      M.compose(P, Q, ONE);
+      this.parts.forEach(({ kind, mesh, offset }, k) => {
+        if (kind === a.kind[i]) mesh.setMatrixAt(used[k]!++, M2.multiplyMatrices(M, offset));
+      });
+    }
+    this.parts.forEach(({ mesh }, k) => {
+      mesh.count = used[k]!;
+      mesh.instanceMatrix.needsUpdate = true;
+    });
+    return a;
+  }
+}
+
+const P = new T.Vector3();
+const P2 = new T.Vector3();
+const Q = new T.Quaternion();
+const Q2 = new T.Quaternion();
+const M = new T.Matrix4();
+const M2 = new T.Matrix4();
+const ONE = new T.Vector3(1, 1, 1);
+
+function put(frame: Frame, i: number, position: T.Vector3, rotation: T.Quaternion) {
+  position.fromArray(frame.position, i * 3);
+  const r = frame.rotation;
+  rotation.set(r[i * 4 + 1]!, r[i * 4 + 2]!, r[i * 4 + 3]!, r[i * 4]!); // w comes first in the file
+}
+
+function sameOrder(a: Frame, b: Frame): boolean {
+  if (a.entity.length !== b.entity.length) return false;
+  for (let i = 0; i < a.entity.length; i++) if (a.entity[i] !== b.entity[i]) return false;
+  return true;
+}

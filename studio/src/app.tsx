@@ -1,0 +1,838 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { get, post, type Config, type Detail, type Entry, type Json, type Status } from "./api";
+import { Chart, type Line } from "./chart";
+import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
+import { useReplay, useServer, type Known } from "./data";
+import type { Frame, Replay } from "./replay";
+import { flatten, Settings, type Flat } from "./settings";
+import { Viewport } from "./viewport";
+
+const MODES = ["Build", "Train", "Evaluate", "Play"] as const;
+type Mode = (typeof MODES)[number];
+
+const SPEEDS = [0.25, 0.5, 1, 2, 4];
+const SERIES = ["#c4912f", "#d8425e", "#4a90c2"];
+const MARKS: Record<Status, string> = {
+  running: "▶",
+  finished: "✓",
+  stopped: "■",
+  failed: "✕",
+  interrupted: "!",
+  damaged: "✕",
+};
+
+const mean = (values: number[]) => values.reduce((sum, v) => sum + v, 0) / values.length;
+const spread = (values: number[]) => Math.sqrt(mean(values.map((v) => (v - mean(values)) ** 2)));
+const whole = (value: number) => value.toLocaleString("en", { maximumFractionDigits: 0 });
+
+/** A value that this browser remembers. */
+function useKept<T>(name: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      return { v: initial, ...(JSON.parse(localStorage.getItem(name) ?? "{}") as { v?: T }) }.v;
+    } catch {
+      return initial;
+    }
+  });
+  useEffect(() => localStorage.setItem(name, JSON.stringify({ v: value })), [name, value]);
+  return [value, setValue] as const;
+}
+
+export function App() {
+  const [mode, setMode] = useKept<Mode>("mode", "Train");
+  const [chosen, setChosen] = useKept<string | null>("run", null);
+  const [compared, setCompared] = useState<string[]>([]);
+  /** The step that is watched, or null to follow the newest Checkpoint. */
+  const [step, setStep] = useState<number | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(true);
+  const [speed, setSpeed] = useKept("speed", 1);
+  const [loop, setLoop] = useKept("loop", true);
+  const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
+  const [window_, setWindow] = useState<"palette" | "keys" | null>(null);
+  const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [changes, setChanges] = useState<Flat>({});
+  const [presets, setPresets] = useState<Record<string, Config>>({});
+  const [draft, setDraft] = useState<{ preset: string; name: string; seed: number; changes: Flat }>({
+    preset: "",
+    name: "",
+    seed: 0,
+    changes: {},
+  });
+
+  const [selected, setSelected] = useState<string | null>(chosen);
+  const server = useServer([...new Set([...(selected ? [selected] : []), ...compared])]);
+  const { runs, jobs, known } = server;
+  const view = useRef<Viewport | null>(null);
+
+  useEffect(() => {
+    get<Record<string, Config>>("/presets").then(
+      (found) => {
+        setPresets(found);
+        setDraft((d) => ({ ...d, preset: d.preset || Object.keys(found)[0]! }));
+      },
+      (error: Error) => setNotice({ text: error.message, bad: true }),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (runs && !runs.some((run) => run.id === selected)) setSelected(runs[0]?.id ?? null);
+    if (runs && !runs.length) setMode("Build");
+  }, [runs, selected, setMode]);
+  useEffect(() => {
+    setChosen(selected);
+    setStep(null);
+    setPicked(null);
+    setChanges({});
+  }, [selected, setChosen]);
+
+  const entry = runs?.find((run) => run.id === selected);
+  const run = selected ? known[selected]?.detail : undefined;
+  const config = useMemo(() => (run ? runSettings(run) : {}), [run]);
+  const samples = useMemo(() => run?.replays.filter((r) => r.label === "sample") ?? [], [run]);
+  const watched = step ?? samples.at(-1)?.step ?? run?.checkpoints.at(-1) ?? null;
+  const file = picked ?? samples.find((r) => r.step === watched)?.name ?? null;
+  const { replay, error: unreadable } = useReplay(run ? selected : null, file);
+
+  /** Go to the Checkpoint nearest to a step. */
+  const goTo = (target: number) => {
+    const steps = run?.checkpoints ?? [];
+    if (!steps.length) return;
+    const near = steps.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a));
+    setPicked(null);
+    setStep(near === steps.at(-1) && run?.status === "running" ? null : near);
+  };
+  const beside = (by: number) => {
+    const steps = run?.checkpoints ?? [];
+    const next = steps[steps.indexOf(watched ?? -1) + by];
+    if (next !== undefined) goTo(next);
+  };
+
+  const act = async (text: string, work: () => Promise<unknown>) => {
+    setBusy(true);
+    setNotice({ text, bad: false });
+    try {
+      await work();
+      setNotice(null);
+    } catch (error) {
+      setNotice({ text: (error as Error).message, bad: true });
+    }
+    await server.refresh();
+    setBusy(false);
+  };
+  const open = async (work: Promise<{ id: string }>) => {
+    const { id } = await work;
+    await server.refresh();
+    setSelected(id);
+    setMode("Train");
+  };
+  const start = () =>
+    act("Starting the Run", () =>
+      open(post("/runs", { preset: draft.preset, name: draft.name, seed: draft.seed, changes: draft.changes })),
+    );
+  const fork = () =>
+    run &&
+    watched !== null &&
+    act(`Forking from step ${whole(watched)}`, () =>
+      open(post(`/runs/${run.id}/fork`, { step: watched, seed: run.seed, changes })),
+    );
+  const stop = () => run && act("Asking the Run to stop", () => post(`/runs/${run.id}/stop`));
+  const resume = () => run && act("Resuming the Run", () => post(`/runs/${run.id}/resume`));
+  const compare = (id: string) =>
+    setCompared((before) => (before.includes(id) ? before.filter((x) => x !== id) : [...before, id].slice(-2)));
+
+  const running = run?.status === "running";
+  const resumable = run && ["stopped", "failed", "interrupted"].includes(run.status);
+  const frame = useRef<Frame | null>(null);
+  const jump = (by: number) => {
+    setPlaying(false);
+    if (frame.current) view.current?.seek(frame.current.tick + by);
+  };
+  const commands: Command[] = [
+    { menu: "Run", label: "New Run", keys: "N", run: () => setMode("Build") },
+    { menu: "Run", label: "Stop", enabled: running && !busy, apart: true, run: () => void stop() },
+    { menu: "Run", label: "Resume", enabled: !!resumable && !busy, run: () => void resume() },
+    { menu: "Run", label: "Fork from this Checkpoint", enabled: watched !== null && !busy, run: () => void fork() },
+    {
+      menu: "Run",
+      label: "Copy the Run's id",
+      enabled: !!run,
+      apart: true,
+      run: () => void navigator.clipboard.writeText(run!.id),
+    },
+    ...MODES.map((name, i) => ({
+      menu: "View",
+      label: name,
+      keys: String(i + 1),
+      checked: mode === name,
+      run: () => setMode(name),
+    })),
+    { menu: "View", label: "Runs panel", checked: panels.left, apart: true, run: () => setPanels({ ...panels, left: !panels.left }) },
+    { menu: "View", label: "Inspector", checked: panels.right, run: () => setPanels({ ...panels, right: !panels.right }) },
+    { menu: "View", label: "Lower panel", checked: panels.lower, run: () => setPanels({ ...panels, lower: !panels.lower }) },
+    { menu: "View", label: "Frame the whole scene", keys: "F", apart: true, run: () => view.current?.frameAll() },
+    { menu: "Playback", label: playing ? "Pause" : "Play", keys: "Space", run: () => setPlaying(!playing) },
+    { menu: "Playback", label: "Restart", keys: "R", run: () => frame.current && view.current?.seek(replay!.frames[0]!.tick) },
+    { menu: "Playback", label: "Step back", keys: ",", run: () => jump(-1) },
+    { menu: "Playback", label: "Step forward", keys: ".", run: () => jump(1) },
+    { menu: "Playback", label: "Loop", checked: loop, run: () => setLoop(!loop) },
+    ...SPEEDS.map((s, i) => ({
+      menu: "Playback",
+      label: `Speed ${s}×`,
+      checked: speed === s,
+      apart: i === 0,
+      run: () => setSpeed(s),
+    })),
+    { menu: "Playback", label: "Earlier Checkpoint", keys: "[", apart: true, run: () => beside(-1) },
+    { menu: "Playback", label: "Later Checkpoint", keys: "]", run: () => beside(1) },
+    { menu: "Help", label: "Find a command", keys: "Ctrl K", run: () => setWindow("palette") },
+    { menu: "Help", label: "Keyboard shortcuts", keys: "?", run: () => setWindow("keys") },
+  ];
+  useShortcuts(commands);
+
+  const failure = jobs.find((job) => job.state === "failed" && job.run === selected);
+  const trouble = server.lost ?? (notice?.bad ? notice.text : null) ?? unreadable ?? failure?.said;
+  const everything = [selected, ...compared].flatMap((id) => (id && known[id] ? [known[id]] : []));
+
+  return (
+    <>
+      <div className="top">
+        <b className="mark" aria-hidden>
+          <svg viewBox="0 0 12 12">
+            <path d="M1 2l2.5 8L6 3.5 8.5 10 11 2" fill="none" stroke="#fff" strokeWidth="1.6" />
+          </svg>
+        </b>
+        <Menus commands={commands} />
+        <span className="crumb">{entry ? entry.name : "WorldLearner Studio"}</span>
+      </div>
+      <header>
+        <div role="tablist" className="modes" aria-label="Workspaces">
+          {MODES.map((name) => (
+            <button key={name} role="tab" aria-selected={mode === name} onClick={() => setMode(name)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <button className="find" onClick={() => setWindow("palette")}>
+          Find a command <kbd>Ctrl K</kbd>
+        </button>
+      </header>
+      <main className={`${panels.left ? "" : "nl"} ${panels.right ? "" : "nr"} ${panels.lower ? "" : "nb"}`}>
+        {panels.left && (
+          <RunList runs={runs} selected={selected} compared={compared} onSelect={setSelected} onCompare={compare} onNew={() => setMode("Build")} />
+        )}
+        <Stage
+          replay={replay}
+          hint={hint(run, runs, watched)}
+          caption={caption(run, watched, picked)}
+          {...{ playing, speed, loop, setPlaying, view, frame }}
+        />
+        {panels.right &&
+          (mode === "Build" ? (
+            <Build presets={presets} draft={draft} setDraft={setDraft} busy={busy} onStart={() => void start()} />
+          ) : (
+            <Inspector
+              {...{ run, mode, watched, config, changes, setChanges, busy }}
+              onFork={() => void fork()}
+              onStop={() => void stop()}
+              onResume={resumable ? () => void resume() : undefined}
+              onEvaluate={(body) =>
+                void act("Evaluating", () => post(`/runs/${run!.id}/evaluate`, { ...body, step: watched! }))
+              }
+              evaluating={jobs.some((job) => job.run === selected && job.state === "running" && job.command.startsWith("wl evaluate"))}
+            />
+          ))}
+        <section className="bottom">
+          <Timeline
+            run={run}
+            watched={watched}
+            following={step === null && !picked}
+            playing={playing}
+            speed={speed}
+            onPlay={() => setPlaying(!playing)}
+            onSpeed={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)}
+            onStep={goTo}
+            onFollow={() => (setStep(null), setPicked(null))}
+          />
+          {panels.lower && (
+            <div className="lower" role="tabpanel" aria-label={mode}>
+              {mode === "Build" && <World run={run} />}
+              {mode === "Train" && <Curves known={everything} watched={watched} onStep={goTo} />}
+              {mode === "Evaluate" && (
+                <Results
+                  known={everything}
+                  selected={selected}
+                  watched={watched}
+                  onOpen={(id, at) => {
+                    if (id === selected) goTo(at);
+                  }}
+                  onReplay={(name) => (setPicked(name), setPlaying(true))}
+                />
+              )}
+              {mode === "Play" && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
+            </div>
+          )}
+        </section>
+      </main>
+      <footer role="status">
+        {trouble ? (
+          <span className="trouble">
+            ⚠ {trouble}
+            {notice?.bad && !server.lost && <button onClick={() => setNotice(null)}>Dismiss</button>}
+          </span>
+        ) : (
+          <span>{notice?.text ?? (entry ? `${entry.id}: ${entry.status} at step ${whole(entry.step)}` : "No Run selected")}</span>
+        )}
+        <span id="cost" />
+      </footer>
+      {window_ === "palette" && <Palette commands={commands} onClose={() => setWindow(null)} />}
+      {window_ === "keys" && (
+        <Dialog label="Keyboard shortcuts" onClose={() => setWindow(null)}>
+          <h2>Keyboard shortcuts</h2>
+          {commands
+            .filter((c) => c.keys)
+            .map((c) => (
+              <div className="kv" key={c.label}>
+                <span>{c.label}</span>
+                <kbd>{c.keys}</kbd>
+              </div>
+            ))}
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/** The settings of a Run, with a row for each reward term even if its weight was never set. */
+function runSettings(run: Detail): Flat {
+  const weights: Flat = {};
+  for (const group of Object.values(run.world?.groups ?? {}))
+    for (const term of group.reward_terms) weights[`reward_weights.${term}`] = 1;
+  const { environment, ...rest } = run.config as { environment: Config } & Config;
+  return { ...weights, ...flatten(rest), ...flatten({ environment }) };
+}
+
+function hint(run: Detail | undefined, runs: Entry[] | null, watched: number | null): string {
+  if (!runs) return "Connecting to the Studio server";
+  if (!runs.length) return "Start a Run, and its agent appears here with the first Checkpoint";
+  if (!run) return "Loading the Run";
+  if (watched === null) return "The first Checkpoint is on its way";
+  return "This Checkpoint has no recording";
+}
+
+function caption(run: Detail | undefined, watched: number | null, picked: string | null): string {
+  if (!run || watched === null) return "";
+  if (!picked) return `Checkpoint ${whole(watched)}, sample episode`;
+  const file = run.replays.find((r) => r.name === picked);
+  return file ? `Checkpoint ${whole(file.step)}, evaluation episode ${file.world + 1}` : "";
+}
+
+function RunList(props: {
+  runs: Entry[] | null;
+  selected: string | null;
+  compared: string[];
+  onSelect: (id: string) => void;
+  onCompare: (id: string) => void;
+  onNew: () => void;
+}) {
+  const runs = props.runs ?? [];
+  const known = new Set(runs.map((run) => run.id));
+  const parentOf = (run: Entry) => run.parent?.split("@")[0] ?? "";
+  const rows: [Entry, number][] = [];
+  const add = (run: Entry, depth: number) => {
+    rows.push([run, depth]);
+    for (const child of runs) if (parentOf(child) === run.id) add(child, depth + 1);
+  };
+  for (const run of runs) if (!known.has(parentOf(run))) add(run, 0);
+  return (
+    <aside className="panel left" aria-label="Runs">
+      <h2>
+        Runs
+        <button onClick={props.onNew}>New</button>
+      </h2>
+      {rows.map(([run, depth]) => {
+        const at = props.compared.indexOf(run.id);
+        const color = run.id === props.selected ? SERIES[0] : at >= 0 ? SERIES[at + 1] : undefined;
+        return (
+          <div key={run.id} className="row" data-selected={run.id === props.selected} style={{ paddingLeft: 10 + depth * 14 }}>
+            <button className="name" aria-pressed={run.id === props.selected} title={run.id} onClick={() => props.onSelect(run.id)}>
+              <i className={`state ${run.status}`} title={run.status}>
+                {MARKS[run.status]}
+              </i>
+              <span>{run.name}</span>
+              <small>{whole(run.step)}</small>
+            </button>
+            <button
+              className="compare"
+              aria-pressed={at >= 0}
+              disabled={run.id === props.selected}
+              title={run.id === props.selected ? "Shown in the charts" : "Compare in the charts"}
+              aria-label={`Compare ${run.name}`}
+              onClick={() => props.onCompare(run.id)}
+            >
+              <i style={color ? { background: color, borderColor: color } : undefined} />
+            </button>
+          </div>
+        );
+      })}
+      {props.runs && !rows.length && <p className="note">No Runs yet.</p>}
+    </aside>
+  );
+}
+
+function Stage(props: {
+  replay: Replay | null;
+  hint: string;
+  caption: string;
+  playing: boolean;
+  speed: number;
+  loop: boolean;
+  setPlaying: (playing: boolean) => void;
+  view: React.RefObject<Viewport | null>;
+  frame: React.RefObject<Frame | null>;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const hud = useRef<HTMLSpanElement>(null);
+  const seek = useRef<HTMLInputElement>(null);
+  const { replay, view, frame, setPlaying } = props;
+  const now = useRef(replay);
+  now.current = replay;
+
+  useEffect(() => {
+    const viewport = new Viewport(canvas.current!);
+    let written = 0;
+    view.current = viewport;
+    viewport.onEnd = () => setPlaying(false);
+    viewport.onDraw = (shown, cost) => {
+      frame.current = shown;
+      if (seek.current && shown) seek.current.value = String(shown.tick);
+      const time = performance.now();
+      if (viewport.playing && time - written < 125) return; // text at eight times a second
+      written = time;
+      const scene = now.current?.scene;
+      if (hud.current)
+        hud.current.textContent =
+          shown && scene ? `tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
+      const place = document.getElementById("cost");
+      if (place) place.textContent = `drawn in ${cost.toFixed(1)} ms`;
+    };
+    return () => {
+      viewport.dispose();
+      view.current = null;
+    };
+  }, [view, frame, setPlaying]);
+  useEffect(() => view.current?.show(replay), [replay, view]);
+  useEffect(() => view.current?.play(props.playing), [props.playing, view]);
+  useEffect(() => {
+    if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop });
+  }, [props.speed, props.loop, view]);
+
+  return (
+    <section className="stage" aria-label="Viewport">
+      <canvas ref={canvas} aria-label="The agent in its world" role="img" />
+      {replay ? (
+        <div className="hud">
+          <span>{props.caption}</span>
+          <span ref={hud} />
+          <input
+            ref={seek}
+            type="range"
+            aria-label="Position in the episode"
+            min={replay.frames[0]!.tick}
+            max={replay.frames.at(-1)!.tick}
+            defaultValue={0}
+            onInput={(e) => {
+              setPlaying(false);
+              view.current?.seek(Number(e.currentTarget.value));
+            }}
+          />
+        </div>
+      ) : (
+        <p className="hint">{props.hint}</p>
+      )}
+    </section>
+  );
+}
+
+function Timeline(props: {
+  run: Detail | undefined;
+  watched: number | null;
+  following: boolean;
+  playing: boolean;
+  speed: number;
+  onPlay: () => void;
+  onSpeed: () => void;
+  onStep: (step: number) => void;
+  onFollow: () => void;
+}) {
+  const { run, watched } = props;
+  const end = Math.max(Number(run?.config.steps ?? 1), run?.checkpoints.at(-1) ?? 1);
+  return (
+    <div className="timeline">
+      <button className="icon" aria-label={props.playing ? "Pause" : "Play"} title="Space" onClick={props.onPlay}>
+        <svg viewBox="0 0 14 14">{props.playing ? <path d="M4 2.5v9M10 2.5v9" /> : <path d="M4 2.5l7 4.5-7 4.5z" fill="currentColor" />}</svg>
+      </button>
+      <button onClick={props.onSpeed} title="Playback speed">
+        {props.speed}×
+      </button>
+      <div className="track">
+        {run?.checkpoints.map((s) => <s key={s} data-on={s === watched} style={{ left: `${(s / end) * 100}%` }} />)}
+        <input
+          type="range"
+          aria-label="Training step to watch"
+          aria-valuetext={watched === null ? "none" : `Checkpoint ${whole(watched)}`}
+          disabled={!run?.checkpoints.length}
+          min={0}
+          max={end}
+          step={1}
+          value={watched ?? 0}
+          onChange={(e) => props.onStep(Number(e.target.value))}
+          onKeyDown={(e) => {
+            const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+            const next = by && run?.checkpoints[run.checkpoints.indexOf(watched ?? -1) + by];
+            if (!by) return;
+            e.preventDefault();
+            if (next !== undefined) props.onStep(next);
+          }}
+        />
+      </div>
+      <span className="at">{watched === null ? "No Checkpoint" : `Checkpoint ${whole(watched)}`}</span>
+      {run?.status === "running" && (
+        <button aria-pressed={props.following} onClick={props.onFollow}>
+          Follow newest
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Curves({ known, watched, onStep }: { known: Known[]; watched: number | null; onStep: (step: number) => void }) {
+  if (!known.length) return <p className="note">Curves appear here while a Run trains.</p>;
+  const end = Math.max(...known.map(({ detail, metrics }) => Math.max(Number(detail.config.steps ?? 1), metrics.steps.at(-1) ?? 0)));
+  const groups = Object.keys(known[0]!.detail.world?.groups ?? {});
+  const wanted = [
+    ...groups.flatMap((group) => [
+      [`${group}/return`, "Return per episode, while exploring"],
+      [`${group}/length`, "Episode length in ticks"],
+      [`${group}/entropy`, "Entropy: how undecided it is"],
+    ]),
+    ["steps_per_second", "Steps per second"],
+  ] as [string, string][];
+  return (
+    <div className="charts">
+      {wanted.map(([name, title]) => {
+        const lines: Line[] = known.map(({ detail, metrics }, i) => ({
+          label: detail.name,
+          color: SERIES[i]!,
+          steps: metrics.steps,
+          values: metrics.series[name] ?? [],
+        }));
+        const prefix = groups.length > 1 && name.includes("/") ? `${name.split("/")[0]}: ` : "";
+        return <Chart key={name} title={prefix + title} lines={lines} end={end} step={watched} zero onStep={onStep} />;
+      })}
+    </div>
+  );
+}
+
+function Results(props: {
+  known: Known[];
+  selected: string | null;
+  watched: number | null;
+  onOpen: (run: string, step: number) => void;
+  onReplay: (name: string) => void;
+}) {
+  const rows = props.known.flatMap(({ detail }) =>
+    detail.evaluations.flatMap((evaluation) =>
+      Object.entries(evaluation.returns)
+        .filter(([, returns]) => returns.length)
+        .map(([group, returns]) => ({ detail, evaluation, group, returns })),
+    ),
+  );
+  if (!rows.length)
+    return <p className="note">Nothing is measured yet. Choose a Checkpoint on the timeline and evaluate it on the right.</p>;
+  rows.sort((a, b) => b.evaluation.step - a.evaluation.step || a.detail.id.localeCompare(b.detail.id));
+  return (
+    <table>
+      <thead>
+        <tr>
+          {["Run", "Checkpoint", "Agents", "Average return", "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
+            <th key={h}>{h}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ detail, evaluation, group, returns }) => (
+          <tr
+            key={detail.id + evaluation.time + group}
+            data-on={detail.id === props.selected && evaluation.step === props.watched}
+            onClick={() => props.onOpen(detail.id, evaluation.step)}
+          >
+            <td>{detail.name}</td>
+            <td>{whole(evaluation.step)}</td>
+            <td>{group}</td>
+            <td>
+              <b>{mean(returns).toFixed(1)}</b>
+            </td>
+            <td>{spread(returns).toFixed(1)}</td>
+            <td>{Math.min(...returns).toFixed(1)}</td>
+            <td>{Math.max(...returns).toFixed(1)}</td>
+            <td>
+              {returns.length}
+              {evaluation.failed_worlds > 0 && ` (⚠ ${evaluation.failed_worlds} worlds failed)`}
+            </td>
+            <td>{evaluation.seed}</td>
+            <td>{evaluation.sample ? "sampled" : "most likely"}</td>
+            <td>
+              {detail.id === props.selected
+                ? evaluation.replays.map((name, i) => (
+                    <button key={name} aria-label={`Watch episode ${i + 1}`} onClick={(e) => (e.stopPropagation(), props.onReplay(name))}>
+                      {i + 1}
+                    </button>
+                  ))
+                : evaluation.replays.length}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** The recordings of a Run, the numbers of the frame that is shown, and what happened in it. */
+function Watching(props: {
+  run: Detail | undefined;
+  replay: Replay | null;
+  file: string | null;
+  frame: React.RefObject<Frame | null>;
+  onPick: (name: string) => void;
+  onSeek: (tick: number) => void;
+}) {
+  const { run, replay, frame } = props;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick(frame.current?.tick ?? 0), 125);
+    return () => clearInterval(timer);
+  }, [frame]);
+  const shown = frame.current;
+  return (
+    <div className="columns">
+      <div>
+        <h2>Recordings</h2>
+        {run?.replays.map((r) => (
+          <button key={r.name} className="row" aria-pressed={r.name === props.file} onClick={() => props.onPick(r.name)}>
+            <span>{r.label === "sample" ? "Sample" : `Evaluation episode ${r.world + 1}`}</span>
+            <small>{whole(r.step)}</small>
+          </button>
+        ))}
+        {!run?.replays.length && <p className="note">No recordings yet.</p>}
+      </div>
+      <div>
+        <h2>Values</h2>
+        {replay &&
+          shown &&
+          [...shown.kind].flatMap((kind, i) =>
+            (replay.scene.kinds[kind]?.values ?? []).map(([name, low, high], v) => {
+              const value = shown.values[i * replay.width + v] ?? 0;
+              const part = Math.max(0, Math.min(1, (value - low) / (high - low)));
+              return (
+                <div className="meter" key={`${shown.entity[i]}-${name}`}>
+                  <span>
+                    {replay.scene.kinds[kind]!.name} {name}
+                  </span>
+                  <i style={{ "--v": part } as React.CSSProperties} />
+                  <output>{value.toFixed(2)}</output>
+                </div>
+              );
+            }),
+          )}
+      </div>
+      <div>
+        <h2>Events</h2>
+        {replay?.events.map((event, i) => (
+          <button key={i} className="row" onClick={() => props.onSeek(event.tick)}>
+            <span>
+              {event.name} {event.text}
+            </span>
+            <small>{event.tick}</small>
+          </button>
+        ))}
+        {replay && !replay.events.length && <p className="note">This world reports no events.</p>}
+      </div>
+    </div>
+  );
+}
+
+function World({ run }: { run: Detail | undefined }) {
+  const groups = Object.entries(run?.world?.groups ?? {});
+  if (!groups.length) return <p className="note">What agents see, do and are rewarded for appears here once a Run has started.</p>;
+  return groups.map(([name, group]) => (
+    <div className="columns" key={name}>
+      <div>
+        <h2>
+          What {name} sees{group.slots > 1 && ` (${group.slots} per world)`}
+        </h2>
+        {Object.entries(group.observation).map(([part, { shape, meaning }]) => (
+          <div className="kv" key={part}>
+            <span>{part}</span>
+            <span>
+              {shape.length ? shape.join(" × ") : "1"} numbers{meaning && `: ${meaning}`}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div>
+        <h2>What it can do</h2>
+        {Object.entries(group.action).map(([part, { options, size, low, high }]) => (
+          <div className="kv" key={part}>
+            <span>{part}</span>
+            <span>{options ? `one of ${options.join(", ")}` : `${size} numbers from ${low} to ${high}`}</span>
+          </div>
+        ))}
+      </div>
+      <div>
+        <h2>What is rewarded</h2>
+        {group.reward_terms.map((term) => (
+          <div className="kv" key={term}>
+            <span>{term}</span>
+            <span>counts {String((run!.config.reward_weights as Record<string, Json>)[term] ?? 1)}×</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  ));
+}
+
+function Build(props: {
+  presets: Record<string, Config>;
+  draft: { preset: string; name: string; seed: number; changes: Flat };
+  setDraft: (draft: { preset: string; name: string; seed: number; changes: Flat }) => void;
+  busy: boolean;
+  onStart: () => void;
+}) {
+  const { presets, draft, setDraft } = props;
+  const preset = presets[draft.preset];
+  return (
+    <form
+      className="panel right"
+      aria-label="New Run"
+      onSubmit={(e) => {
+        e.preventDefault();
+        props.onStart();
+      }}
+    >
+      <div className="action">
+        <button className="primary" disabled={props.busy || !preset}>
+          Start Run
+        </button>
+      </div>
+      <section>
+        <h2>New Run</h2>
+        <label className="setting">
+          <span>world</span>
+          <select value={draft.preset} onChange={(e) => setDraft({ ...draft, preset: e.target.value, changes: {} })}>
+            {Object.keys(presets).map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <label className="setting">
+          <span>name</span>
+          <input value={draft.name} placeholder={draft.preset} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+        </label>
+        <label className="setting">
+          <span>seed</span>
+          <input type="number" min={0} value={draft.seed} onChange={(e) => setDraft({ ...draft, seed: Math.max(0, Math.trunc(e.target.valueAsNumber || 0)) })} />
+        </label>
+      </section>
+      {preset && <Settings original={flatten(preset)} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
+    </form>
+  );
+}
+
+function Inspector(props: {
+  run: Detail | undefined;
+  mode: Mode;
+  watched: number | null;
+  config: Flat;
+  changes: Flat;
+  setChanges: (changes: Flat) => void;
+  busy: boolean;
+  evaluating: boolean;
+  onFork: () => void;
+  onStop: () => void;
+  onResume: (() => void) | undefined;
+  onEvaluate: (body: { episodes: number; seed: number; record: number }) => void;
+}) {
+  const { run, watched } = props;
+  const [form, setForm] = useState({ episodes: 100, seed: 0, record: 3 });
+  if (!run) return <aside className="panel right" aria-label="Inspector" />;
+  const count = Object.keys(props.changes).length;
+  const error = run.events.at(-1)?.error;
+  return (
+    <aside className="panel right" aria-label="Inspector">
+      {props.mode === "Evaluate" ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            props.onEvaluate(form);
+          }}
+        >
+          <div className="action">
+            <button className="primary" disabled={props.busy || props.evaluating || watched === null}>
+              {props.evaluating ? "Evaluating" : "Evaluate this Checkpoint"}
+            </button>
+          </div>
+          <h2>Evaluation</h2>
+          {(["episodes", "seed", "record"] as const).map((name) => (
+            <label className="setting" key={name}>
+              <span>{name === "record" ? "episodes to record" : name}</span>
+              <input
+                type="number"
+                min={name === "episodes" ? 1 : 0}
+                max={name === "record" ? 100 : 10000}
+                value={form[name]}
+                onChange={(e) => setForm({ ...form, [name]: Math.trunc(e.target.valueAsNumber || 0) })}
+              />
+            </label>
+          ))}
+          <p className="note">With the same seed, every Checkpoint and every Fork meets the same starts. None of them were used in training.</p>
+        </form>
+      ) : (
+        <div className="action">
+          <button className="primary" disabled={props.busy || watched === null} onClick={props.onFork}>
+            {count ? `Fork with ${count} change${count > 1 ? "s" : ""}` : "Fork from here"}
+          </button>
+          {run.status === "running" && (
+            <button disabled={props.busy} onClick={props.onStop}>
+              Stop
+            </button>
+          )}
+          {props.onResume && (
+            <button disabled={props.busy} onClick={props.onResume}>
+              Resume
+            </button>
+          )}
+          {count > 0 && <button onClick={() => props.setChanges({})}>Undo changes</button>}
+        </div>
+      )}
+      <section>
+        <h2>Run</h2>
+        {[
+          ["status", run.status],
+          ["world", run.world?.name ?? "starting"],
+          ["seed", String(run.seed)],
+          ["started", new Date(run.created).toLocaleString()],
+          ...(run.parent ? [["forked from", `step ${whole(run.parent.step)}`]] : []),
+        ].map(([name, value]) => (
+          <div className="kv" key={name}>
+            <span>{name}</span>
+            <span>{value}</span>
+          </div>
+        ))}
+        {error && <pre>{error}</pre>}
+      </section>
+      {props.mode !== "Evaluate" && <Settings original={props.config} changes={props.changes} onChange={props.setChanges} />}
+    </aside>
+  );
+}
