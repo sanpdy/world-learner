@@ -1,0 +1,46 @@
+[project]
+name = "worldlearner"
+version = "0.0.1"
+description = "Build worlds, fill them with agents, and watch those agents learn."
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0"]
+
+[project.optional-dependencies]
+train = ["torch>=2.16", "torchrl", "tensordict"]
+physics = ["mujoco>=4.2", "mujoco-warp>=4.2", "warp-lang>=1.20"]
+
+[project.scripts]
+wl = "worldlearner.cli:main"
+
+[dependency-groups]
+dev = ["pyright", "pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+torch = { index = "pytorch-cuda" }
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+extend-exclude = [".agents", ".claude", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"spikes/**" = ["E501"]
+
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+typeCheckingMode = "strict"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
