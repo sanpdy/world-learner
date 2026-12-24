@@ -3,7 +3,7 @@ name = "worldlearner"
 version = "0.0.1"
 description = "Build worlds, fill them with agents, and watch those agents learn."
 requires-python = ">=3.12"
-dependencies = ["numpy>=2.0"]
+dependencies = ["numpy>=2.0", "safetensors>=0.5"]
 
 [project.optional-dependencies]
 cpu = ["torch>=2.16"]

@@ -1,6 +1,8 @@
 """Each module may import only the modules listed for it here."""
 
 import ast
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,16 @@ def source_files() -> list[Path]:
 def test_every_module_is_in_the_table() -> None:
     present = {p.stem if p.is_file() else p.name for p in ROOT.iterdir() if p.name != "__pycache__"}
     assert present - {"py"} <= set(ALLOWED) | TOP_LEVEL
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or not (ROOT.parents[1] / ".git").exists(), reason="not a clone"
+)
+def test_no_source_is_ignored() -> None:
+    """An ignored module is also missing from the linter's work and from the built package."""
+    command = ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.py"]
+    ignored = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert not ignored
 
 
 def test_modules_import_only_what_is_allowed() -> None:

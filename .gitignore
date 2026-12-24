@@ -10,11 +10,11 @@ node_modules/
 dist/
 
 # Training output: never in Git
-runs/
-checkpoints/
-artifacts/
-mlruns/
-wandb/
+/runs/
+/checkpoints/
+/artifacts/
+/mlruns/
+/wandb/
 *.pt
 *.ckpt
 *.safetensors
