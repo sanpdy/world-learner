@@ -1,0 +1,156 @@
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("starlette")
+pytest.importorskip("gymnasium")
+
+from starlette.testclient import TestClient
+
+from worldlearner.runs import Run, Status
+from worldlearner.scene import Replay
+from worldlearner.server import make_app
+
+TOKEN = "a-token"
+HERE = "http://127.0.0.1:8000"
+SMALL = {"steps": 512, "checkpoint_every": 256, "ppo.epochs": 1, "ppo.hidden": [8]}
+
+
+class Api:
+    """The answers are any JSON, so their types are not checked."""
+
+    def __init__(self, root: Path) -> None:
+        self._http: Any = _client(root)
+
+    def get(self, path: str, **more: Any) -> Any:
+        return self._http.get(path, **more)
+
+    def post(self, path: str, **more: Any) -> Any:
+        return self._http.post(path, **more)
+
+
+def _client(root: Path) -> TestClient:
+    return TestClient(
+        make_app(root, TOKEN), base_url=HERE, headers={"Authorization": f"Bearer {TOKEN}"}
+    )
+
+
+def wait_for(ready: Callable[[], object], seconds: float = 60) -> None:
+    deadline = time.monotonic() + seconds
+    while not ready():
+        assert time.monotonic() < deadline, "it did not happen in time"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),
+        ({"Origin": HERE}, 200),
+        ({"Authorization": ""}, 401),
+        ({"Authorization": "Bearer wrong"}, 401),
+        ({"Origin": "https://example.com"}, 403),
+        ({"Origin": "http://127.0.0.1:9999"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Host": "example.com"}, 403),
+        ({"Host": "127.0.0.1.example.com:8000"}, 403),
+    ],
+)
+def test_only_the_studio_on_this_computer_is_answered(
+    tmp_path: Path, headers: dict[str, str], status: int
+) -> None:
+    api = Api(tmp_path)
+    assert api.get("/api/runs", headers=headers).status_code == status
+    body = {"preset": "nothing", "seed": 0}
+    expected = 404 if status == 200 else status
+    assert api.post("/api/runs", headers=headers, json=body).status_code == expected
+    assert {path.name for path in tmp_path.iterdir()} <= {"index.sqlite"}
+
+
+def test_a_run_is_trained_evaluated_and_forked(tmp_path: Path) -> None:
+    api = Api(tmp_path)
+    given = {"preset": "cartpole", "seed": 3, "name": "from the Studio", "changes": SMALL}
+    run = api.post("/api/runs", json=given).json()["id"]
+    wait_for(lambda: api.get(f"/api/runs/{run}").json()["status"] == "finished")
+
+    about = api.get(f"/api/runs/{run}").json()
+    assert (about["name"], about["seed"], about["checkpoints"]) == (given["name"], 3, [0, 256, 512])
+    assert about["config"]["ppo"]["hidden"] == [8]
+    assert [r["label"] for r in about["replays"]] == ["sample"] * 3
+    history = api.get(f"/api/runs/{run}/metrics").json()
+    assert history["steps"] == [256, 512]
+    assert len(history["series"]["agent/value_loss"]) == 2
+
+    contents = api.get(f"/api/runs/{run}/replays/{about['replays'][0]['name']}").content
+    (tmp_path / "x").write_bytes(contents)
+    with Replay(tmp_path / "x") as replay:
+        assert replay.about["run"] == run
+
+    body = {"step": 512, "episodes": 4, "seed": 0, "record": 1}
+    job = api.post(f"/api/runs/{run}/evaluate", json=body).json()
+    assert job["command"].startswith(f"wl evaluate {run} --checkpoint=512")
+    fork = {"step": 256, "seed": 0, "changes": {"reward_weights.reward": 2.0, "steps": 256}}
+    child = api.post(f"/api/runs/{run}/fork", json=fork).json()["id"]
+    wait_for(lambda: api.get(f"/api/runs/{run}").json()["evaluations"])
+    wait_for(lambda: api.get(f"/api/runs/{child}").json()["status"] == "finished")
+    assert api.get(f"/api/runs/{child}").json()["parent"]["step"] == 256
+    wait_for(lambda: {j["state"] for j in api.get("/api/runs").json()["jobs"]} == {"finished"})
+    assert {r["id"] for r in api.get("/api/runs").json()["runs"]} == {run, child}
+
+    assert api.post(f"/api/runs/{run}/resume").status_code == 409
+    assert api.post(f"/api/runs/{run}/stop").status_code == 409
+
+
+def test_mistakes_are_explained(tmp_path: Path) -> None:
+    api = Api(tmp_path)
+    new: dict[str, Any] = {"preset": "cartpole", "seed": 0}
+    cases: list[tuple[str, Any, int, str]] = [
+        ("", {**new, "changes": {"ppo.rte": 1}}, 409, "no setting ppo.rte"),
+        ("", {**new, "changes": {"--root": "x"}}, 409, "not the name of a setting"),
+        ("", {"preset": "cartpole"}, 400, "seed must be given"),
+        ("", {**new, "seed": True}, 400, "seed must be given"),
+        ("", [], 400, "JSON object"),
+        ("/nothing/stop", {}, 404, "no Run nothing"),
+        ("/..%2F..%2Fx/stop", {}, 404, ""),
+    ]
+    for path, body, status, text in cases:
+        answer = api.post(f"/api/runs{path}", json=body)
+        assert (answer.status_code, text in answer.text) == (status, True), answer.text
+
+
+def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:
+    server = subprocess.Popen(
+        [sys.executable, "-m", "worldlearner", "studio", "--no-browser", f"--root={tmp_path}"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert server.stdout is not None
+    address, token = server.stdout.readline().strip().split("/#")
+
+    def ask(path: str, body: bytes | None = None) -> str:
+        headers = {"Authorization": f"Bearer {token}"}
+        request = urllib.request.Request(address + path, body, headers)
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.read().decode()
+
+    with pytest.raises(urllib.error.HTTPError, match="401"):
+        urllib.request.urlopen(address + "/api/runs", timeout=60)
+    long = b'{"preset": "cartpole", "seed": 0, "changes": {"steps": 100000000}}'
+    try:
+        run = Run(tmp_path / ask("/api/runs", long).split('"')[3])
+        wait_for(lambda: len(run.metrics()) > 3)
+    finally:
+        server.kill()
+        server.communicate()
+    seen = len(run.metrics())
+    wait_for(lambda: len(run.metrics()) > seen + 20)
+    assert run.status() is Status.RUNNING
+    run.ask_to_stop()
+    wait_for(lambda: run.status() is Status.STOPPED)

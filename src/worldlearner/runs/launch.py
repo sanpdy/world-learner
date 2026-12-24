@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from torch.nn import ModuleDict
 
 from worldlearner.core import build, make, seeds
 from worldlearner.learn import PPO, PPOConfig, make_policies, play, policies_by_group
@@ -17,6 +18,9 @@ from worldlearner.scene import Recording, SceneSource, scene_of
 from . import files
 from .checkpoints import Checkpoint, Damaged
 from .record import Run, Status, create
+
+SAMPLE = "sample"
+"""In the name of a replay that was recorded during training."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -40,6 +44,8 @@ class Training:
     """How much each reward term counts while learning. Those not named count once."""
     device: str | None = None
     """Where to learn, such as "cuda". By default where the environment runs."""
+    sample_ticks: int = 1000
+    """The longest sample episode to record with each Checkpoint, or 0 for none."""
 
     def __post_init__(self) -> None:
         if min(self.steps, self.checkpoint_every, self.environment.worlds) < 1:
@@ -85,7 +91,7 @@ def train(
     numbers. So it learns the same task, but not number for number what it would have learned.
     """
     training = build(Training, run.config)
-    with run.resume() as writer:
+    with run.resume() as writer, _Sampler(run, training) as sampler:
         if run.parent and writer.start is None:
             raise Damaged(f"{run.id} is a Fork, and the policy it started from is damaged")
         place = training.environment
@@ -104,11 +110,13 @@ def train(
                 learner.restore(*writer.start.load())
             else:
                 writer.checkpoint(0, *learner.saved())
+                sampler.record(0, learner.policies)
             saved = learner.step
             while learner.step < training.steps:
-                if stop():
+                if stop() or writer.asked_to_stop():
                     if learner.step > saved:
                         writer.checkpoint(learner.step, *learner.saved())
+                        sampler.record(learner.step, learner.policies)
                     writer.end(Status.STOPPED)
                     return Status.STOPPED
                 before, began = learner.step, time.perf_counter()
@@ -122,6 +130,7 @@ def train(
                 every = training.checkpoint_every
                 if learner.step // every > saved // every or learner.step >= training.steps:
                     writer.checkpoint(learner.step, *learner.saved())
+                    sampler.record(learner.step, learner.policies)
                     saved = learner.step
         finally:
             env.close()
@@ -159,14 +168,10 @@ def evaluate(
             source = scene_of(env)
             if source is None:
                 raise LookupError(f"{env.spec.name} has no scene, so it cannot be recorded")
-            about = {
-                "environment": env.spec.name,
-                "run": run.id,
-                "step": checkpoint.step,
-                "digest": checkpoint.digest,
-                "seed": seed,
-            }
-            with _Recorder(run, source, range(min(record, episodes)), about) as recorder:
+            about = {"seed": seed, "digest": checkpoint.digest}
+            recorded = range(min(record, episodes))
+            label = secrets.token_hex(3)
+            with _Recorder(run, checkpoint.step, label, source, recorded, about) as recorder:
                 played = play(env, watching, starts, random=random, after_step=recorder.keep)
             replays = recorder.saved
         else:
@@ -178,17 +183,60 @@ def evaluate(
     return run.add_evaluation(checkpoint, results)
 
 
+class _Sampler:
+    """Records one episode with every Checkpoint, so that a Run can be watched as it learns.
+
+    All of them start alike and take the most likely actions, in a world of their own. So they show
+    only what the policy learned, and training goes on as if nobody watched.
+    """
+
+    def __init__(self, run: Run, training: Training) -> None:
+        self._run, self._training = run, training
+        self._env = self._source = None
+        if training.sample_ticks > 0:
+            place = training.environment
+            self._env = make(place.name, 1, place.settings)
+            self._source = scene_of(self._env)
+
+    def record(self, step: int, policies: ModuleDict) -> None:
+        if self._env is None or self._source is None:
+            return
+        start = seeds(self._run.seed, "sample", 1)
+        about = {"environment": self._env.spec.name}
+        with _Recorder(self._run, step, SAMPLE, self._source, range(1), about) as recorder:
+            play(
+                self._env,
+                policies_by_group(policies),
+                start,
+                limit=self._training.sample_ticks,
+                after_step=recorder.keep,
+            )
+
+    def __enter__(self) -> "_Sampler":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._env is not None:
+            self._env.close()
+
+
 class _Recorder:
     """Records the first episode of some worlds into the folder of a Run."""
 
     def __init__(
-        self, run: Run, source: SceneSource, worlds: range, about: Mapping[str, Any]
+        self,
+        run: Run,
+        step: int,
+        label: str,
+        source: SceneSource,
+        worlds: range,
+        about: Mapping[str, Any],
     ) -> None:
         self.saved: list[str] = []
         self._source, self._folder = source, run.folder / "replays"
         self._folder.mkdir(exist_ok=True)
-        group = secrets.token_hex(3)
-        self._names = {w: f"{about['step']:012d}-{group}-{w:04d}.wlreplay" for w in worlds}
+        self._names = {w: f"{step:012d}-{label}-{w:04d}.wlreplay" for w in worlds}
+        about = {**about, "run": run.id, "step": step}
         self._open = {
             world: Recording(self._partial(world), source.description, {**about, "world": world})
             for world in worlds

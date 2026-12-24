@@ -11,7 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from worldlearner import doctor, presets, runs
+from worldlearner import doctor, runs
+from worldlearner.runs import presets
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -43,6 +44,10 @@ def _parser() -> argparse.ArgumentParser:
     train = command("train", _train, "Train a new Run.", "set", "name", "seed", "root")
     train.add_argument("what", help=f"{', '.join(presets.PRESETS)}, or a .json file with settings")
     command("resume", _resume, "Continue a Run that was interrupted or stopped.", "run", "root")
+    command("stop", _stop, "Ask a Run to save and stop, wherever it is running.", "run", "root")
+    studio = command("studio", _studio, "Open the Studio.", "root")
+    studio.add_argument("--port", type=int, default=0, help="default: any free one")
+    studio.add_argument("--no-browser", action="store_true", help="only print the address")
     command(
         "fork",
         _fork,
@@ -123,6 +128,20 @@ def _train(arguments: argparse.Namespace) -> int:
 
 def _resume(arguments: argparse.Namespace) -> int:
     return _work(_find_run(arguments))
+
+
+def _stop(arguments: argparse.Namespace) -> int:
+    _find_run(arguments).ask_to_stop()
+    return 0
+
+
+def _studio(arguments: argparse.Namespace) -> int:
+    try:
+        from worldlearner.server import serve
+    except ModuleNotFoundError as error:
+        raise LookupError(f"the Studio needs {error.name}: uv sync --extra studio") from error
+    serve(arguments.root, port=arguments.port, browser=not arguments.no_browser)
+    return 0
 
 
 def _fork(arguments: argparse.Namespace) -> int:

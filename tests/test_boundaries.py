@@ -20,7 +20,7 @@ ALLOWED: dict[str, set[str]] = {
     "server": {"runs", "scene"},
 }
 # These sit above the modules and may use any of them.
-TOP_LEVEL = {"__init__", "cli", "doctor", "presets"}
+TOP_LEVEL = {"__init__", "cli", "__main__", "doctor"}
 
 
 def imported_modules(source: str, package: str, depth: int = 1) -> set[str]:

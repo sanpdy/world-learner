@@ -11,7 +11,7 @@ from worldlearner.adapters.gymnasium import gym
 from worldlearner.cli import main
 from worldlearner.core import Continuous, check_dense, seeds
 from worldlearner.learn import ActorCritic, play
-from worldlearner.runs import launch
+from worldlearner.runs import Run, launch
 from worldlearner.scene import Replay, scene_of
 
 NAME = "CartPole-v1"
@@ -102,9 +102,10 @@ def test_an_evaluation_keeps_replays(tmp_path: Path, capsys: pytest.CaptureFixtu
     plain = launch.evaluate(run, checkpoint, episodes=4)
     result = launch.evaluate(run, checkpoint, episodes=4, record=3)
     assert result["returns"] == plain["returns"]  # being watched changes nothing
-    assert [path.name for path in run.replays()] == result["replays"]
+    kept = [path for path in run.replays() if path.name in result["replays"]]
+    assert len(kept) == 3
     lengths: list[int] = []
-    for world, path in enumerate(run.replays()):
+    for world, path in enumerate(kept):
         with Replay(path) as replay:
             assert replay.complete
             assert (replay.about["step"], replay.about["world"]) == (checkpoint.step, world)
@@ -113,7 +114,37 @@ def test_an_evaluation_keeps_replays(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert main(["evaluate", "last", "--root", str(tmp_path), "--record", "1"]) == 0
     assert ".wlreplay" in capsys.readouterr().out
     copied = run.copy(tmp_path / "copy")
-    assert len(copied.replays()) == 4
+    assert len(copied.replays()) == 6
+
+
+def test_a_sample_is_recorded_with_every_checkpoint_and_changes_nothing(tmp_path: Path) -> None:
+    def trained(sample_ticks: int) -> Run:
+        config = {
+            "environment": {"name": f"{gym.__module__}:gym", "settings": {"id": NAME}},
+            "steps": 600,
+            "checkpoint_every": 256,
+            "sample_ticks": sample_ticks,
+            "ppo": {"epochs": 1, "hidden": [8]},
+        }
+        run = launch.new(tmp_path, "cartpole", config, seed=0)
+        launch.train(run)
+        return run
+
+    watched, alone = trained(5), trained(0)
+    steps = [checkpoint.step for checkpoint in watched.checkpoints()]
+    assert [path.name for path in watched.replays()] == [
+        f"{step:012d}-{launch.SAMPLE}-0000.wlreplay" for step in steps
+    ]
+    starts: list[float] = []
+    for path in watched.replays():
+        with Replay(path) as replay:
+            assert (replay.last_tick, replay.complete) == (5, False)
+            starts.append(float(replay.at(0).position[1, 0]))
+    assert len(set(starts)) == 1
+    assert not alone.replays()
+    for ours, theirs in zip(watched.checkpoints(), alone.checkpoints(), strict=True):
+        one, other = ours.load().policy, theirs.load().policy
+        assert all(torch.equal(one[name], other[name]) for name in one)
 
 
 def test_an_environment_without_a_scene_cannot_be_recorded(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
-from worldlearner.presets import PRESETS
+from worldlearner.runs.presets import PRESETS
 
 EPISODES, POINTS = 100, 5
 CONFIG = PRESETS["cartpole"]

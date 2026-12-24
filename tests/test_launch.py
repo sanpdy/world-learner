@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from worldlearner.cli import main
-from worldlearner.runs import Damaged, Run, Status, launch
+from worldlearner.runs import Damaged, Run, Status, Unavailable, launch
 
 CONFIG: dict[str, Any] = {
     "environment": {"name": "small_worlds:ledge", "worlds": 8},
@@ -52,6 +52,20 @@ def test_a_stopped_run_continues_where_it_was(tmp_path: Path) -> None:
     assert launch.train(run) is Status.FINISHED
     assert [m.step for m in run.metrics()] == list(range(256, 2049, 256))
     assert [e["step"] for e in run.events() if e["kind"] == "started"] == [0, 768]
+
+
+def test_another_process_can_ask_a_run_to_stop(tmp_path: Path) -> None:
+    run = launch.new(tmp_path, "ledge", CONFIG, seed=1)
+    with pytest.raises(Unavailable, match="not running"):
+        run.ask_to_stop()
+
+    def ask(step: int, _: object) -> None:
+        if step == 512:
+            Run(run.folder).ask_to_stop()
+
+    assert launch.train(run, report=ask) is Status.STOPPED
+    assert run.checkpoints()[-1].step == 512
+    assert launch.train(run) is Status.FINISHED
 
 
 def test_a_fork_starts_from_the_policy_and_needs_no_parent(tmp_path: Path) -> None:

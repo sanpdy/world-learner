@@ -4,6 +4,7 @@
       run.json          identity, seed and parent; never changes
       config.json       the complete settings; never changes
       provenance.json   source, packages and machine; never changes
+      stop              there while somebody wants the Run to stop
       changes.patch     source changes that were not committed, if there were any
       events.jsonl      when each attempt started and how it ended
       metrics/0001.jsonl    one file per attempt
@@ -154,6 +155,12 @@ class Run:
         files.write_json(self.folder / "evaluations" / name, about | dict(results))
         return about | dict(results)
 
+    def ask_to_stop(self) -> None:
+        """Ask the process that trains this Run to save and stop after its present update."""
+        if self.status() is not Status.RUNNING:
+            raise Unavailable(f"{self.id} is not running")
+        (self.folder / "stop").touch()
+
     def resume(self) -> "Writer":
         """Begin another attempt, from `Writer.start` or from nothing if there is no Checkpoint."""
         return Writer(self)
@@ -167,7 +174,9 @@ class Run:
         partial = root / f"{files.PARTIAL}{self.id}-{secrets.token_hex(4)}"
         try:
             shutil.copytree(
-                self.folder, partial, ignore=shutil.ignore_patterns("lock", files.PARTIAL + "*")
+                self.folder,
+                partial,
+                ignore=shutil.ignore_patterns("lock", "stop", files.PARTIAL + "*"),
             )
             for source in self.checkpoints():
                 copied = Checkpoint(partial / "checkpoints" / source.folder.name)
@@ -242,6 +251,7 @@ class Writer:
         try:
             if run.ending() is Status.FINISHED:
                 raise Unavailable(f"{run.id} is finished. Start a new Run from its Checkpoint")
+            (run.folder / "stop").unlink(missing_ok=True)
             for left_over in (run.folder / "checkpoints").glob(files.PARTIAL + "*"):
                 shutil.rmtree(left_over)
             self.start = run.latest()
@@ -254,6 +264,9 @@ class Writer:
         except BaseException:
             self._lock.release()
             raise
+
+    def asked_to_stop(self) -> bool:
+        return (self.run.folder / "stop").exists()
 
     def _event(self, kind: str, **more: Any) -> None:
         row = {"kind": kind, "time": _now(), "attempt": self.attempt, "step": self._last_step}
@@ -283,6 +296,7 @@ class Writer:
         self._ended = True
         details = {"error": "".join(traceback.format_exception(error))} if error else {}
         self._event(status, **details)
+        (self.run.folder / "stop").unlink(missing_ok=True)
         self._events.close()
         self._metrics.close()
         self._lock.release()

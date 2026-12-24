@@ -1,0 +1,237 @@
+"""The Studio's HTTP interface.
+
+It can start processes, so every request to /api must carry the token that was made when the server
+started. Requests that a web page elsewhere could cause are refused as well: the Host must be this
+computer, which stops DNS rebinding, and an Origin must be the Studio's own.
+"""
+
+import hmac
+import math
+import secrets
+import socket
+import webbrowser
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Any, cast
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from worldlearner import runs
+from worldlearner.runs import Run, Status, presets
+
+from .jobs import Jobs, Refused
+
+STATIC = Path(__file__).parent / "static"
+LOCAL = ("127.0.0.1", "localhost")
+
+type Handler = Callable[[Request], Awaitable[Response]]
+
+
+class Guard:
+    """Lets a request through only if it comes from the Studio on this computer."""
+
+    def __init__(self, app: ASGIApp, token: str, origins: tuple[str, ...]) -> None:
+        self._app, self._token, self._origins = app, token, origins
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and (refusal := self._refusal(Request(scope))):
+            await refusal(scope, receive, send)
+        elif scope["type"] != "websocket":  # there are none yet, so nobody should open one
+            await self._app(scope, receive, send)
+
+    def _refusal(self, request: Request) -> Response | None:
+        if request.url.hostname not in LOCAL:
+            return _error("this server only answers to its own computer", 403)
+        origin = request.headers.get("origin")
+        if origin is not None and origin != str(request.base_url).rstrip("/"):  # noqa: SIM102
+            if origin not in self._origins:
+                return _error("this request came from another site", 403)
+        if request.url.path.startswith("/api/"):
+            given = request.headers.get("authorization", "").removeprefix("Bearer ")
+            if not hmac.compare_digest(given.encode(), self._token.encode()):
+                return _error("the session token is missing or wrong", 401)
+        return None
+
+
+def _error(text: str, status: int) -> Response:
+    return JSONResponse({"error": text}, status)
+
+
+def make_app(root: Path, token: str, *, origins: tuple[str, ...] = ()) -> Starlette:
+    """`origins` are other addresses that may use this server, such as one for development."""
+    jobs = Jobs(root)
+
+    def run_of(request: Request) -> Run:
+        run = request.path_params["run"]
+        if run not in {entry.id for entry in runs.entries(root)}:
+            raise LookupError(f"there is no Run {run}")
+        return Run(root / run)
+
+    def listing(_: Request) -> Any:
+        return {"runs": [entry._asdict() for entry in runs.entries(root)], "jobs": jobs.list()}
+
+    def known_presets(_: Request) -> Any:
+        return presets.PRESETS
+
+    def one(request: Request) -> Any:
+        run = run_of(request)
+        return {
+            "id": run.id,
+            "name": run.name,
+            "created": run.created,
+            "seed": run.seed,
+            "status": run.status(),
+            "parent": run.parent._asdict() if run.parent else None,
+            "config": run.config,
+            "provenance": run.provenance,
+            "events": run.events(),
+            "checkpoints": [checkpoint.step for checkpoint in run.checkpoints()],
+            "evaluations": run.evaluations(),
+            "replays": [_replay(path) for path in run.replays()],
+        }
+
+    def metrics(request: Request) -> Any:
+        """Each metric as its own list. A gap is null, which is all that JSON allows."""
+        rows = run_of(request).metrics()
+        names = sorted({name for row in rows for name in row.values})
+        series: dict[str, list[float | None]] = {}
+        for name in names:
+            values = (row.values.get(name, math.nan) for row in rows)
+            series[name] = [value if math.isfinite(value) else None for value in values]
+        return {"steps": [row.step for row in rows], "series": series}
+
+    def replay(request: Request) -> Any:
+        name = request.path_params["name"]
+        for path in run_of(request).replays():
+            if path.name == name:
+                return FileResponse(path, media_type="application/octet-stream")
+        raise LookupError(f"there is no replay {name}")
+
+    def train(request: Request, given: Mapping[str, Any]) -> Any:
+        preset = _need(given, "preset", str)
+        if preset not in presets.PRESETS:
+            raise LookupError(f"there is no preset {preset}")
+        return {"id": jobs.train(preset, *_common(given))}
+
+    def fork(request: Request, given: Mapping[str, Any]) -> Any:
+        step = _need(given, "step", int)
+        return {"id": jobs.fork(run_of(request).id, step, *_common(given))}
+
+    def resume(request: Request, _: Mapping[str, Any]) -> Any:
+        run = run_of(request)
+        if (status := run.status()) in (Status.RUNNING, Status.FINISHED):
+            raise runs.Unavailable(f"{run.id} is {status}")
+        return {"id": jobs.resume(run.id)}
+
+    def stop(request: Request, _: Mapping[str, Any]) -> Any:
+        run_of(request).ask_to_stop()
+        return {}
+
+    def evaluate(request: Request, given: Mapping[str, Any]) -> Any:
+        episodes, record = _need(given, "episodes", int), _need(given, "record", int)
+        if not 1 <= episodes <= 10_000 or not 0 <= record <= 100:
+            raise ValueError("episodes must be 1 to 10,000, and record 0 to 100")
+        step, seed = _need(given, "step", int), _need(given, "seed", int)
+        return jobs.evaluate(run_of(request).id, step, episodes, seed, record).describe()
+
+    one_run = "/api/runs/{run}"
+    routes: list[Route | Mount] = [
+        Route("/api/runs", _answer(listing)),
+        Route("/api/runs", _change(train), methods=["POST"]),
+        Route("/api/presets", _answer(known_presets)),
+        Route(one_run, _answer(one)),
+        Route(one_run + "/metrics", _answer(metrics)),
+        Route(one_run + "/replays/{name}", _answer(replay)),
+        Route(one_run + "/fork", _change(fork), methods=["POST"]),
+        Route(one_run + "/resume", _change(resume), methods=["POST"]),
+        Route(one_run + "/stop", _change(stop), methods=["POST"]),
+        Route(one_run + "/evaluate", _change(evaluate), methods=["POST"]),
+    ]
+    if STATIC.is_dir():
+        routes.append(Mount("/", StaticFiles(directory=STATIC, html=True)))
+    else:
+        routes.append(Route("/", _not_built))
+    app = Starlette(routes=routes)
+    app.add_middleware(Guard, token=token, origins=origins)
+    return app
+
+
+async def _not_built(_: Request) -> Response:
+    return PlainTextResponse("The interface is not built: npm install && npm run build in studio/")
+
+
+def _replay(path: Path) -> dict[str, Any]:
+    step, label, world = path.stem.split("-")
+    return {"name": path.name, "step": int(step), "label": label, "world": int(world)}
+
+
+def _need[T](given: Mapping[str, Any], name: str, kind: type[T]) -> T:
+    value = given.get(name)
+    if not isinstance(value, kind) or isinstance(value, bool):
+        raise ValueError(f"{name} must be given as {kind.__name__}")
+    return value
+
+
+def _common(given: Mapping[str, Any]) -> tuple[Mapping[str, Any], str | None, int]:
+    changes = given.get("changes", {})
+    if not isinstance(changes, dict):
+        raise ValueError("changes must be an object")
+    name = _need(given, "name", str) if given.get("name") else None
+    return cast("dict[str, Any]", changes), name, _need(given, "seed", int)
+
+
+async def _respond(work: Callable[[], Any]) -> Response:
+    """Do blocking work in a thread, and turn what can go wrong into an answer."""
+    try:
+        result = await run_in_threadpool(work)
+    except LookupError as error:
+        return _error(str(error.args[0]), 404)
+    except (Refused, runs.Unavailable, runs.Damaged) as error:
+        return _error(str(error), 409)
+    except ValueError as error:
+        return _error(str(error), 400)
+    return result if isinstance(result, Response) else JSONResponse(result)
+
+
+def _answer(work: Callable[[Request], Any]) -> Handler:
+    async def handle(request: Request) -> Response:
+        return await _respond(lambda: work(request))
+
+    return handle
+
+
+def _change(work: Callable[[Request, Mapping[str, Any]], Any]) -> Handler:
+    async def handle(request: Request) -> Response:
+        body = await request.body()
+        try:
+            given: object = await request.json() if body else {}
+        except ValueError:
+            return _error("the request is not JSON", 400)
+        if not isinstance(given, dict):
+            return _error("the request must be a JSON object", 400)
+        settings = cast("dict[str, Any]", given)
+        return await _respond(lambda: work(request, settings))
+
+    return handle
+
+
+def serve(root: Path, *, port: int = 0, browser: bool = True) -> None:
+    """Run until Ctrl+C. Training that was started goes on afterwards."""
+    token = secrets.token_urlsafe(24)
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", port))
+        listening.listen()  # from here on a browser waits instead of being refused
+        # After the #, so that the browser sends the token to nobody and no log shows it.
+        address = f"http://127.0.0.1:{listening.getsockname()[1]}/#{token}"
+        print(address, flush=True)
+        if browser:
+            webbrowser.open(address)
+        config = uvicorn.Config(make_app(root, token), log_level="warning")
+        uvicorn.Server(config).run([listening])
