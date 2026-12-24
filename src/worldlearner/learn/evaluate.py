@@ -1,7 +1,7 @@
 """Measuring a policy without teaching it."""
 
 from collections.abc import Callable, Mapping
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import torch
 from torch import Tensor
@@ -15,6 +15,8 @@ class Played(NamedTuple):
     returns: dict[str, list[float]]
     """For each group, the reward each agent earned, as the world pays it."""
     lengths: dict[str, list[int]]
+    terms: dict[str, dict[str, float]]
+    """For each group, what an agent earned on average from each reward term."""
     failed_worlds: int
     unfinished_worlds: int
 
@@ -42,6 +44,11 @@ def play(
     failed = 0
     reward = {k: torch.zeros_like(r.occupant, dtype=torch.float64) for k, r in ready.items()}
     ticks = {k: torch.zeros_like(r.occupant) for k, r in ready.items()}
+    parts = {
+        k: reward[k].new_zeros(*r.occupant.shape, len(env.spec.groups[k].reward_terms))
+        for k, r in ready.items()
+    }
+    earned = {k: part.sum((0, 1)) for k, part in parts.items()}
     returns: dict[str, list[float]] = {name: [] for name in ready}
     lengths: dict[str, list[int]] = {name: [] for name in ready}
     for _ in range(limit):
@@ -61,13 +68,20 @@ def play(
             counted = open_worlds[:, None] & (out.occupant >= 0)
             reward[name] += out.reward.where(counted, 0)
             ticks[name] += counted
+            parts[name] += out.reward_terms.where(counted[..., None], 0)
             ended = (out.terminated | out.truncated) & counted
             over = ended & ~error[:, None]
             returns[name] += reward[name][over].tolist()
             lengths[name] += ticks[name][over].tolist()
+            earned[name] += parts[name][over].sum(0)
+            parts[name].masked_fill_(ended[..., None], 0)
             reward[name].masked_fill_(ended, 0)
             ticks[name].masked_fill_(ended, 0)
         open_worlds &= ~step.world_ended & ~error
         if not open_worlds.any():
             break
-    return Played(returns, lengths, failed, int(open_worlds.sum()))
+    terms: dict[str, dict[str, float]] = {}
+    for name, group in env.spec.groups.items():
+        means = cast("list[float]", (earned[name] / max(1, len(returns[name]))).tolist())
+        terms[name] = dict(zip(group.reward_terms, means, strict=True))
+    return Played(returns, lengths, terms, failed, int(open_worlds.sum()))

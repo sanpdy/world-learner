@@ -32,6 +32,8 @@ export interface Evaluation {
   failed_worlds: number;
   unfinished_worlds: number;
   replays: string[];
+  /** The same starts, with actions chosen in other ways. Older evaluations have none. */
+  compared?: Record<string, Record<string, { return: number }>>;
 }
 
 export interface ReplayFile {

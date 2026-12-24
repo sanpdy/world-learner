@@ -130,12 +130,20 @@ def test_the_commands_go_from_training_to_a_fork(
     path.write_text(json.dumps(CONFIG), encoding="utf-8")
     assert main(["train", str(path), "--root", root, "--set", "steps=600"]) == 0
     assert main(["evaluate", "last", "--root", root, "--episodes", "5"]) == 0
-    assert "walker: return" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "next to acting at random" in out
+    table = out[out.index("walker: ") :].splitlines()
+    assert table[1].split()[:5] == ["actions", "return", "spread", "lowest", "ticks"]
+    assert [row[:14].strip() for row in table[2:5]] == ["most likely", "sampled", "random"]
+    assert main(["train", str(path), "--root", root, "--show"]) == 0
+    assert json.loads(capsys.readouterr().out)["ppo"]["clip"] == 0.2
     weight = "reward_weights.fell=3"
     command = ["fork", "last", "--root", root, "--checkpoint", "512", "--set", weight]
     assert main(command) == 0
     assert main(["runs", "--root", root]) == 0
     assert "@512" in capsys.readouterr().out
+    assert main(["evaluate", "small", "--root", root]) == 1
+    assert "could be any of" in capsys.readouterr().err
     assert main(["resume", "last", "--root", root]) == 1
     assert "is finished" in capsys.readouterr().err
     assert main(["train", str(path), "--root", root, "--set", "steps.x=1"]) == 1

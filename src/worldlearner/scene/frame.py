@@ -1,7 +1,8 @@
 """What a world tells its viewers: which entities exist, where they are and what just happened.
 
-Lengths are metres, angles are radians, x points right, y away and z up. Nothing here says how
-anything looks. A viewer may draw the shapes, or put a sprite or a character in their place.
+Lengths are metres, angles are radians, x points right, y away and z up. How it looks is up to the
+viewer: it may draw the shapes, or put a sprite or a character in their place. Colors are only a
+wish, and each viewer has its own shade of them.
 """
 
 import dataclasses
@@ -17,6 +18,7 @@ type Vector = tuple[float, float, float]
 NOBODY = -1
 
 Form = Literal["box", "sphere", "capsule", "cylinder"]
+Color = Literal["gray", "white", "red", "blue", "gold", "green", "orange", "purple", "dark"]
 
 
 class Shape(NamedTuple):
@@ -46,6 +48,13 @@ class Kind:
     name: str
     shapes: tuple[Shape, ...] = ()
     values: tuple[Value, ...] = ()
+    color: Color | None = None
+    """Without one, the viewer picks."""
+
+    def __post_init__(self) -> None:
+        if self.color not in (None, *get_args(Color)):
+            known = ", ".join(get_args(Color))
+            raise ValueError(f"{self.name} cannot be {self.color!r}. The colors are {known}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,7 +62,7 @@ class SceneDescription:
     """What stays the same for the whole life of a world. Sent once."""
 
     dimensions: Literal[2, 3]
-    """With 2, everything happens in the plane of x and z."""
+    """With 2, everything happens in one plane: x and z, or x and y if it is seen from above."""
     seconds_per_tick: float
     low: Vector
     high: Vector
@@ -61,6 +70,12 @@ class SceneDescription:
     kinds: tuple[Kind, ...]
     numbers: tuple[Value, ...] = ()
     """Numbers about the world as a whole, such as the score."""
+    seen_from: Literal["side", "above"] = "side"
+    """Where a viewer looks from at first."""
+
+    def __post_init__(self) -> None:
+        if self.seen_from not in ("side", "above"):
+            raise ValueError(f"seen_from is 'side' or 'above', not {self.seen_from!r}")
 
     @property
     def width(self) -> int:
@@ -80,7 +95,7 @@ class SceneDescription:
             shapes = tuple(Shape(f, tuple(size), _vector(at)) for f, size, at in kind["shapes"])
             if unknown := {shape.form for shape in shapes} - set(get_args(Form)):
                 raise ValueError(f"unknown shapes: {sorted(unknown)}")
-            kinds.append(Kind(kind["name"], shapes, values(kind["values"])))
+            kinds.append(Kind(kind["name"], shapes, values(kind["values"]), kind.get("color")))
         return cls(
             given["dimensions"],
             given["seconds_per_tick"],
@@ -88,6 +103,7 @@ class SceneDescription:
             _vector(given["high"]),
             tuple(kinds),
             values(given["numbers"]),
+            given.get("seen_from", "side"),
         )
 
 

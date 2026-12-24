@@ -8,8 +8,9 @@ export interface Scene {
   seconds_per_tick: number;
   low: [number, number, number];
   high: [number, number, number];
-  kinds: { name: string; shapes: Shape[]; values: Value[] }[];
+  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null }[];
   numbers: Value[];
+  seen_from?: "side" | "above";
 }
 
 export interface SceneEvent {

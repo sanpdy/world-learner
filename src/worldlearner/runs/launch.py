@@ -2,6 +2,7 @@
 
 import dataclasses
 import secrets
+import statistics
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -50,6 +51,11 @@ class Training:
     def __post_init__(self) -> None:
         if min(self.steps, self.checkpoint_every, self.environment.worlds) < 1:
             raise ValueError("steps, checkpoint_every and environment.worlds must be at least 1")
+
+
+def complete_settings(config: Mapping[str, Any], within: Path) -> dict[str, Any]:
+    """The settings of a Run made from `config`, with every default filled in."""
+    return dataclasses.asdict(_completed(config, within))
 
 
 def new(
@@ -231,12 +237,15 @@ def evaluate(
     seed: int = 0,
     sample: bool = False,
     record: int = 0,
+    compare: bool = False,
 ) -> dict[str, Any]:
     """Play whole episodes with a Checkpoint and keep the result with the Run.
 
     The seeds are not those of training. With the same `seed`, every Checkpoint and every Fork meets
     the same starts. `sample` draws actions as in training instead of taking the most likely one.
-    The first `record` episodes are kept as replays.
+    The first `record` episodes are kept as replays. `compare` also plays the same starts with the
+    other way to choose, and at random: a return means little without knowing what doing nothing
+    useful earns.
     """
     training = build(Training, run.config)
     env = make(training.environment.name, episodes, training.environment.settings, run.code)
@@ -244,10 +253,12 @@ def evaluate(
         policies = make_policies(env.spec, training.ppo)
         policies.load_state_dict(checkpoint.load().policy)
         policies.to(training.device or env.device)
-        random = None
-        if sample:
+
+        def draw() -> torch.Generator:
             random = torch.Generator(training.device or env.device)
-            random.manual_seed(int(seeds(seed, "evaluation actions", 1)[0]))
+            return random.manual_seed(int(seeds(seed, "evaluation actions", 1)[0]))
+
+        random = draw() if sample else None
         starts = seeds(seed, "evaluation worlds", episodes)
         watching = policies_by_group(policies)
         if record:
@@ -262,11 +273,33 @@ def evaluate(
             replays = recorder.saved
         else:
             played, replays = play(env, watching, starts, random=random), list[str]()
+        compared: dict[str, Any] = {}
+        if compare:
+            other = play(env, watching, starts, random=None if sample else draw())
+            compared["most likely" if sample else "sampled"] = summary(other._asdict())
+            for policy in watching.values():
+                policy.forget()
+            compared["random"] = summary(play(env, watching, starts, random=draw())._asdict())
     finally:
         env.close()
     results = {"episodes": episodes, "seed": seed, "sample": sample, **played._asdict()}
-    results["replays"] = replays
+    results |= {"replays": replays, "compared": compared}
     return run.add_evaluation(checkpoint, results)
+
+
+def summary(played: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """What the agents of each group earned and how long they lasted, from an evaluation."""
+    return {
+        group: {
+            "return": statistics.fmean(returns),
+            "spread": statistics.pstdev(returns),
+            "lowest": min(returns),
+            "ticks": statistics.fmean(played["lengths"][group]),
+            "terms": played["terms"][group],
+        }
+        for group, returns in played["returns"].items()
+        if returns
+    }
 
 
 class _Sampler:

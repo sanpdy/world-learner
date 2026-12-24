@@ -601,7 +601,7 @@ function Results(props: {
     <table>
       <thead>
         <tr>
-          {["Run", "Checkpoint", "Agents", "Average return", "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
+          {["Run", "Checkpoint", "Agents", "Average return", "At random", "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
             <th key={h}>{h}</th>
           ))}
         </tr>
@@ -619,6 +619,7 @@ function Results(props: {
             <td>
               <b>{mean(returns).toFixed(1)}</b>
             </td>
+            <td>{evaluation.compared?.random?.[group]?.return.toFixed(1)}</td>
             <td>{spread(returns).toFixed(1)}</td>
             <td>{Math.min(...returns).toFixed(1)}</td>
             <td>{Math.max(...returns).toFixed(1)}</td>

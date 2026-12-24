@@ -16,6 +16,13 @@ Hundreds of games run at once. Every tensor therefore starts with the dimension 
 second one is `agents` for the runner, 1 for the gem and `rocks` for the rocks, so that they can be
 combined directly. Write rules for all games together: `torch.where(condition, a, b)`, not `if`.
 Random numbers come from `dice`, never from `torch.rand`, so that episodes can be repeated.
+
+If training does not help, `wl evaluate` shows what each reward paid, next to acting at random. A
+reward that random actions almost never earn needs another one that leads the way to it, such as
+"closer" here. A harder game also needs more `steps` in training.json.
+
+For a game seen from above, give the scene `seen_from="above"` and move things along x and y. Then
+z is the height above the floor.
 """
 
 import math
@@ -81,7 +88,6 @@ class Runner(TickWorld[State]):
             },
             reward_terms=("gem", "hit", "closer"),
         )
-        # The viewer gives each kind its own color, in this order.
         ledge = tuple(Shape("box", (2 * w, 1.2, 0.2), (x, 0.0, z - 0.1)) for x, z, w in LEDGES[1:])
         scene = SceneDescription(
             dimensions=2,
@@ -89,15 +95,22 @@ class Runner(TickWorld[State]):
             low=(-EDGE, -1.0, 0.0),
             high=(EDGE, 1.0, 6.0),
             kinds=(
-                Kind("ledge", ledge),
-                Kind("ground", (Shape("box", (2 * EDGE + 1, 1.6, 0.1), (0.0, 0.0, -0.05)),)),
-                Kind("rock", (Shape("box", (0.5, 0.5, 0.5)), Shape("sphere", (0.64,)))),
+                Kind("ledge", ledge, color="gray"),
+                Kind(
+                    "ground",
+                    (Shape("box", (2 * EDGE + 1, 1.6, 0.1), (0.0, 0.0, -0.05)),),
+                    color="white",
+                ),
+                Kind(
+                    "rock", (Shape("box", (0.5, 0.5, 0.5)), Shape("sphere", (0.64,))), color="red"
+                ),
                 Kind(
                     "runner",
                     (Shape("capsule", (0.5, TALL), (0.0, 0.0, TALL / 2)),),
                     (Value("hearts", 0, HEARTS),),
+                    color="blue",
                 ),
-                Kind("gem", (Shape("box", (0.34, 0.34, 0.34)),)),
+                Kind("gem", (Shape("box", (0.34, 0.34, 0.34)),), color="gold"),
             ),
             numbers=(Value("score", 0, 20),),
         )

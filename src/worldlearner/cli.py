@@ -3,7 +3,6 @@
 import argparse
 import json
 import signal
-import statistics
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -66,11 +65,19 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("world")
     dev = command("dev", _studio, "Open the Studio on a world, and play it again as you edit it.")
     dev.add_argument("world")
-    preview = command("preview", _preview, "What the Studio runs to show a world.", "root")
+    preview = command(
+        "preview",
+        _preview,
+        "What the Studio runs to show a world, until its input ends. To see one, use dev.",
+        "root",
+    )
     preview.add_argument("world")
     preview.add_argument("--out", type=Path, required=True)
     train = command("train", _train, "Train a new Run.", "set", "name", "seed", "root")
     train.add_argument("what", help="a world, cartpole, or a .json file with settings")
+    train.add_argument(
+        "--show", action="store_true", help="list every setting and its value, without training"
+    )
     command("resume", _resume, "Continue a Run that was interrupted or stopped.", "run", "root")
     command("stop", _stop, "Ask a Run to save and stop, wherever it is running.", "run", "root")
     studio = command("studio", _studio, "Open the Studio.")
@@ -81,15 +88,18 @@ def _parser() -> argparse.ArgumentParser:
     command(
         "fork",
         _fork,
-        "Train a new Run from a Checkpoint, with changed settings.",
+        "Train a new Run from a Checkpoint, with changed settings. It counts its steps from 0.",
         *("run", "checkpoint", "set", "name", "seed", "root"),
     )
     evaluate = command(
-        "evaluate", _evaluate, "Measure a Checkpoint.", "run", "checkpoint", "seed", "root"
+        "evaluate",
+        _evaluate,
+        "Measure a Checkpoint, next to an agent that acts at random.",
+        *("run", "checkpoint", "seed", "root"),
     )
     evaluate.add_argument("--episodes", type=int, default=100)
     evaluate.add_argument(
-        "--sample", action="store_true", help="draw actions instead of taking the most likely one"
+        "--sample", action="store_true", help="draw actions as in training, and not the most likely"
     )
     evaluate.add_argument(
         "--record", type=int, default=0, metavar="N", help="keep the first N episodes as replays"
@@ -104,9 +114,9 @@ _ARGUMENTS: dict[str, Callable[[argparse.ArgumentParser], object]] = {
     "root": lambda p: p.add_argument(
         "--root", type=Path, default=Path("runs"), help="the folder with Runs (default: ./runs)"
     ),
-    "run": lambda p: p.add_argument("run", help="its id, the start of it, or 'last'"),
+    "run": lambda p: p.add_argument("run", help="its id, the start of it, its name, or 'last'"),
     "checkpoint": lambda p: p.add_argument(
-        "--checkpoint", type=int, metavar="STEP", help="default: the last one"
+        "--checkpoint", type=int, metavar="STEP", help="default: the last. 0 is before training"
     ),
     "seed": lambda p: p.add_argument("--seed", type=int, default=0),
     "name": lambda p: p.add_argument("--name", help="what to call the new Run"),
@@ -115,7 +125,7 @@ _ARGUMENTS: dict[str, Callable[[argparse.ArgumentParser], object]] = {
         action="append",
         default=[],
         metavar="NAME=VALUE",
-        help="change a setting, such as ppo.rate=0.001. Can be repeated",
+        help="change a setting, such as ppo.rate=0.001. Can be repeated. train --show lists them",
     ),
 }
 
@@ -186,6 +196,9 @@ def _train(arguments: argparse.Namespace) -> int:
         config = presets.config(arguments.what, Path.cwd())
     name = arguments.name or Path(arguments.what).stem
     changed = _changed(config, arguments.set)
+    if arguments.show:
+        print(json.dumps(launch.complete_settings(changed, Path.cwd()), indent=2))
+        return 0
     return _work(launch.new(arguments.root, name, changed, arguments.seed))
 
 
@@ -215,8 +228,11 @@ def _fork(arguments: argparse.Namespace) -> int:
 
     run = _find_run(arguments)
     config = _changed(run.config, arguments.set)
-    name = arguments.name or run.name
-    return _work(launch.fork(run, _find_checkpoint(run, arguments), name, config, arguments.seed))
+    name, checkpoint = arguments.name or run.name, _find_checkpoint(run, arguments)
+    forked = launch.fork(run, checkpoint, name, config, arguments.seed)
+    more = forked.config["steps"]
+    about = f"continues what {run.id} knew at step {checkpoint.step:,}, for {more:,} more steps"
+    return _work(forked, about)
 
 
 def _evaluate(arguments: argparse.Namespace) -> int:
@@ -231,20 +247,29 @@ def _evaluate(arguments: argparse.Namespace) -> int:
         seed=arguments.seed,
         sample=arguments.sample,
         record=arguments.record,
+        compare=True,
     )
+    own = "sampled" if arguments.sample else "most likely"
+    ways = {own: launch.summary(results), **results["compared"]}
     for group, returns in results["returns"].items():
-        if returns:
-            spread = statistics.pstdev(returns)
-            print(
-                f"{group}: return {statistics.fmean(returns):.1f} (spread {spread:.1f}, lowest "
-                f"{min(returns):.1f}) over {len(returns)} agents at step {results['step']:,}"
-            )
+        print(f"{group}: {len(returns)} agents at step {results['step']:,}")
+        rows = [(way, found[group]) for way, found in ways.items() if group in found]
+        terms = list(results["terms"][group])
+        print(_row("actions", ["return", "spread", "lowest", "ticks", *terms]))
+        for way, row in rows:
+            main = [f"{row[k]:.1f}" for k in ("return", "spread", "lowest")]
+            paid = [f"{row['terms'][term]:.2f}" for term in terms]
+            print(_row(way, [*main, f"{row['ticks']:.0f}", *paid]))
     for name in results["replays"]:
         print(run.folder / "replays" / name)
     for problem in ("failed_worlds", "unfinished_worlds"):
         if results[problem]:
             print(f"{problem.replace('_', ' ')}: {results[problem]}")
     return 0
+
+
+def _row(label: str, cells: Sequence[str]) -> str:
+    return f"  {label:<12}" + "".join(f" {cell:>9}" for cell in cells)
 
 
 def _use_few_threads() -> None:
@@ -255,11 +280,15 @@ def _use_few_threads() -> None:
 
 
 def _find_run(arguments: argparse.Namespace) -> "Run":
-    found = [entry.id for entry in runs.entries(arguments.root)]
-    matches = found[:1] if arguments.run == "last" else []
-    matches = matches or [run for run in found if run.startswith(arguments.run)]
-    if len(matches) != 1:
-        raise LookupError(f"{len(matches)} Runs in {arguments.root} start with {arguments.run}")
+    entries, wanted = runs.entries(arguments.root), arguments.run
+    found = [entry.id for entry in entries]
+    matches = found[:1] if wanted == "last" else []
+    matches = matches or [run for run in found if run.startswith(wanted)]
+    matches = matches or [entry.id for entry in entries if entry.name == wanted]
+    if not matches:
+        raise LookupError(f"there is no Run {wanted} in {arguments.root}. wl runs lists them")
+    if len(matches) > 1:
+        raise LookupError(f"{wanted} could be any of {', '.join(matches)}")
     return runs.Run(arguments.root / matches[0])
 
 
@@ -295,12 +324,14 @@ def _changed(config: dict[str, Any], changes: Sequence[str]) -> dict[str, Any]:
     return config
 
 
-def _work(run: "Run") -> int:
+def _work(run: "Run", about: str = "") -> int:
     """Train in the foreground. Ctrl+C finishes the update, saves and stops; twice stops at once."""
     from worldlearner.runs import launch
 
     _use_few_threads()
-    print(run.id, flush=True)
+    print(run.id, flush=True)  # first, because the Studio reads it
+    if about:
+        print(about, flush=True)
     asked = False
 
     def ask(_: int, frame: "FrameType | None") -> None:
@@ -310,14 +341,17 @@ def _work(run: "Run") -> int:
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
     printed = time.monotonic()
+    steps = run.config["steps"]
 
     def report(step: int, values: Mapping[str, float]) -> None:
         nonlocal printed
         if time.monotonic() - printed >= 1:
             printed = time.monotonic()
             shown = [f"{k} {v:.1f}" for k, v in values.items() if k.endswith("/return")]
-            speed = f"{values['steps_per_second']:,.0f} steps/s"
-            print("  ".join([f"step {step:,}", *shown, speed]), flush=True)
+            speed = values["steps_per_second"]
+            left = f"{max(0, steps - step) / speed:,.0f} s left"
+            line = [f"step {step:,} of {steps:,}", *shown, f"{speed:,.0f} steps/s", left]
+            print("  ".join(line), flush=True)
 
     before = signal.signal(signal.SIGINT, ask)
     try:
@@ -325,4 +359,8 @@ def _work(run: "Run") -> int:
     finally:
         signal.signal(signal.SIGINT, before)
     print(status)
+    if status is runs.Status.FINISHED:
+        root = run.folder.parent
+        place = "" if root == Path("runs") else f" --root {root}"
+        print(f"  wl evaluate {run.id}{place}    how good it is, next to acting at random")
     return 0

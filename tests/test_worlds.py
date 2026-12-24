@@ -15,6 +15,7 @@ from worldlearner.core import BadConfig, blame, check_dense, conformance, forget
 from worldlearner.kit import templates
 from worldlearner.kit.ticks import Dice
 from worldlearner.runs import Run, launch, presets, preview
+from worldlearner.scene import scene_of
 from worldlearner.server.previews import Previews
 
 QUICK = {"steps": 512, "checkpoint_every": 512, "sample_ticks": 40}
@@ -230,3 +231,35 @@ def test_train_finds_worlds_by_name(place: Path) -> None:
     assert main(["train", "game", *changes, "--set=environment.worlds=4"]) == 0
     (folder,) = (place / "runs").glob("*-game-*")
     assert Run(folder).replays()
+
+
+def test_an_evaluation_says_what_random_actions_earn(place: Path) -> None:
+    run = launch.new(place / "runs", "a", config(place), 0)
+    launch.train(run)
+    last = run.checkpoints()[-1]
+    plain = launch.evaluate(run, last, episodes=6)
+    result = launch.evaluate(run, last, episodes=6, compare=True)
+    assert result["returns"] == plain["returns"]
+    assert plain["compared"] == {}
+    for found in (launch.summary(result), *result["compared"].values()):
+        runner = found["runner"]
+        assert sum(runner["terms"].values()) == pytest.approx(runner["return"], abs=1e-4)
+    drawn = launch.evaluate(run, last, episodes=6, sample=True, compare=True)
+    assert drawn["compared"]["random"] == result["compared"]["random"]
+    assert launch.summary(drawn) == result["compared"]["sampled"]
+
+
+def test_a_world_can_be_seen_from_above(place: Path) -> None:
+    edit(place, "dimensions=2,", 'dimensions=2, seen_from="above",')
+    env = make("game", 1, {}, place)
+    source = scene_of(env)
+    assert source
+    source.watch([0])
+    env.reset(torch.zeros(1, dtype=torch.long))
+    ((_, frame),) = source.frames()
+    gem = list(frame.kind).index(4)
+    assert frame.rotation[gem].tolist() == pytest.approx([0.9239, 0, 0, 0.3827], abs=1e-3)
+    assert source.description.kinds[4].color == "gold"
+    edit(place, 'color="gold"', 'color="golden"')
+    with pytest.raises(ValueError, match="gem cannot be 'golden'"):
+        make("game", 1, {}, place)

@@ -32,7 +32,9 @@ TOWN = SceneDescription(
     high=(5, 5, 2),
     kinds=(
         Kind("house", (Shape("box", (2, 2, 2), (0, 0, 1)),)),
-        Kind("person", (Shape("sphere", (0.5,)),), (Value("health"), Value("coins", 0, 99))),
+        Kind(
+            "person", (Shape("sphere", (0.5,)),), (Value("health"), Value("coins", 0, 99)), "blue"
+        ),
     ),
     numbers=(Value("day", 0, 365),),
 )

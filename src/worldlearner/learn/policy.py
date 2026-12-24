@@ -42,6 +42,13 @@ class ActorCritic(nn.Module):
             }
         )
 
+    def forget(self) -> None:
+        """Make every option equally likely, whatever is observed."""
+        nn.init.zeros_(cast("nn.Linear", self.actor[-1]).weight)
+        nn.init.zeros_(cast("nn.Linear", self.actor[-1]).bias)
+        for spread in self.spread.values():
+            nn.init.zeros_(spread)
+
     def value(self, observation: Tensors) -> Tensor:
         return self.critic(self._flat(observation))[..., 0]
 

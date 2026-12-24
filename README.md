@@ -55,7 +55,7 @@ Everything in the Studio also works from a terminal:
 | `uv run wl check my_world` | Look for mistakes in it |
 | `uv run wl train my_world` | Train a new run, also with `cartpole` |
 | `uv run wl runs` | List your runs |
-| `uv run wl evaluate last` | Measure the newest run over 100 episodes |
+| `uv run wl evaluate last` | Measure the newest run, next to an agent that acts at random |
 | `uv run wl fork last --set ppo.rate=0.0005` | Branch off with a changed setting |
 | `uv run wl resume last` | Continue a run that was stopped |
 | `uv run wl doctor` | Show what your computer can do |

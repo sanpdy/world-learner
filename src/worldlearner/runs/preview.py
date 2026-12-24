@@ -182,12 +182,16 @@ def watch(name: str, within: Path, root: Path, out: Path) -> None:
     """
     sys.dont_write_bytecode = True  # a stale copy could hide an edit made within the same second
     folder, asked = within / name, "{}"
-    began, looking_at = 0.0, _stamp(folder)
+    began, looking_at, number = 0.0, _stamp(folder), 0
 
     def listen() -> None:
         nonlocal asked
         for line in sys.stdin:
             asked = line
+        if not number:
+            print(
+                "wl preview ends when its input does. To see a world, use wl dev", file=sys.stderr
+            )
         os._exit(0)
 
     def guard() -> None:
@@ -201,7 +205,7 @@ def watch(name: str, within: Path, root: Path, out: Path) -> None:
         threading.Thread(target=work, daemon=True).start()
     out.mkdir(parents=True, exist_ok=True)
     shown: object = None
-    number, newest, looked = 0, "", 0.0
+    newest, looked = "", 0.0
     while True:
         if time.monotonic() - looked > 2:
             looked = time.monotonic()

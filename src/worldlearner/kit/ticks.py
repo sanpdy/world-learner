@@ -44,7 +44,7 @@ class Body(NamedTuple):
     z: float
     y: float = 0.0
     turn: float = 0.0
-    """Radians. Above 0 it leans to the right."""
+    """Radians. Above 0 it leans to the right. Seen from above, it turns to the left."""
     values: tuple[float, ...] = ()
 
 
@@ -102,7 +102,8 @@ class TickWorld[S](ABC):
         device: str = "cpu",
     ) -> None:
         self.num_worlds, self.device = worlds, torch.device(device)
-        name = type(self).__module__.split(".")[-2]  # the folder of the world
+        module = type(self).__module__.split(".")
+        name = module[-2] if len(module) > 1 else module[0]  # the folder of the world
         self.spec = EnvSpec(name, dict(groups), max_ticks=max_ticks, determinism=2)
         self._limit = max_ticks
         self._scene = _Scene(scene, groups)
@@ -340,7 +341,9 @@ class _Scene:
                 for slot in cast("list[int]", mask[world].nonzero()[:, 0].tolist()):
                     who = self._entity(group, slot)
                     events.append(SceneEvent(tick, name, who if who in entity else NOBODY))
-        turns = [(math.cos(b.turn / 2), 0.0, math.sin(b.turn / 2), 0.0) for b in bodies]
+        above = self.description.seen_from == "above"
+        halves = [(math.cos(b.turn / 2), math.sin(b.turn / 2)) for b in bodies]
+        turns = [(c, 0.0, 0.0, s) if above else (c, 0.0, s, 0.0) for c, s in halves]
         frame = SceneFrame(
             episode,
             tick,

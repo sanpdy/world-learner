@@ -4,7 +4,17 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { Frame, Replay, Shape } from "./replay";
 
-const COLORS = ["#8b8280", "#d8cfca", "#c2455c", "#5b8fbf", "#c4912f", "#7d9a6c"];
+const COLORS: Record<string, string> = {
+  gray: "#8b8280",
+  white: "#d8cfca",
+  red: "#c2455c",
+  blue: "#5b8fbf",
+  gold: "#c4912f",
+  green: "#7d9a6c",
+  orange: "#d5703a",
+  purple: "#8d76b3",
+  dark: "#4d4647",
+};
 /** Seconds that a ring marks something that happened. */
 const MARK = 0.45;
 /** Seconds to rest on the last frame before starting again. */
@@ -120,7 +130,9 @@ export class Viewport {
     if (replay) {
       const room = Math.max(...replay.frames.map((frame) => frame.entity.length));
       replay.scene.kinds.forEach((kind, index) => {
-        const material = () => new T.MeshStandardMaterial({ color: COLORS[index % COLORS.length], roughness: 0.75 });
+        const shades = Object.values(COLORS);
+        const color = COLORS[kind.color ?? ""] ?? shades[index % shades.length];
+        const material = () => new T.MeshStandardMaterial({ color, roughness: 0.75 });
         for (const shape of kind.shapes) {
           const mesh = new T.InstancedMesh(geometry(shape), material(), room);
           mesh.castShadow = mesh.receiveShadow = true;
@@ -138,13 +150,19 @@ export class Viewport {
   /** Point the camera at the whole scene. */
   frameAll() {
     if (!this.replay) return;
-    const { low, high, dimensions } = this.replay.scene;
+    const { low, high, dimensions, seen_from } = this.replay.scene;
+    const above = seen_from === "above";
     const box = new T.Box3(new T.Vector3(...low), new T.Vector3(...high));
     const size = box.getSize(new T.Vector3());
     const middle = box.getCenter(new T.Vector3());
     const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
-    const distance = Math.max(size.z, size.x / this.camera.aspect, 0.1) * (0.62 / half) + size.y / 2;
-    const from = dimensions === 2 ? new T.Vector3(0, -1, 0.2) : new T.Vector3(0.55, -1, 0.6);
+    const [tall, deep] = above ? [size.y, size.z] : [size.z, size.y];
+    const distance = Math.max(tall, size.x / this.camera.aspect, 0.1) * (0.62 / half) + deep / 2;
+    const from = above
+      ? new T.Vector3(0, -0.3, 1)
+      : dimensions === 2
+        ? new T.Vector3(0, -1, 0.2)
+        : new T.Vector3(0.55, -1, 0.6);
     this.camera.position.copy(middle).addScaledVector(from.normalize(), distance);
     this.controls.target.copy(middle);
     this.controls.update();
