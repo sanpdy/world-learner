@@ -55,7 +55,7 @@ There are seven worlds to start from. Choose one in the Studio, or with `wl new 
 | `duel` | 2D, one against one: two fighters strike, guard, throw and learn from each other |
 | `sumo` | 3D with real physics, one against one: robots push each other out of a ring |
 | `minichess` | Turn by turn: chess on a small board, learned by playing against itself |
-| `crates` | A puzzle: push every crate onto a mark, in levels that are new each time |
+| `crates` | A puzzle: push every crate onto a mark, in thousands of different levels |
 | `village` | A society: farmers and woodcutters trade to survive, have children and grow old |
 
 The runner and the village train well on a CPU. The others use an NVIDIA GPU if there is one.
@@ -68,6 +68,7 @@ Everything in the Studio also works from a terminal:
 | --- | --- |
 | `uv run wl new my_world` | Make a new world |
 | `uv run wl check my_world` | Look for mistakes in it |
+| `uv run wl guide` | Read how to make a world, on one page. Good for coding agents too |
 | `uv run wl train my_world` | Train a new run, also with `cartpole` |
 | `uv run wl runs` | List your runs |
 | `uv run wl evaluate last` | Measure the newest run, next to an agent that acts at random |

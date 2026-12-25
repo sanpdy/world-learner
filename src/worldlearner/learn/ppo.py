@@ -33,12 +33,17 @@ class PPOConfig:
     anneal: bool = True
     """Lower the learning rate and the clip range in a straight line to 0."""
     hidden: tuple[int, ...] = (64, 64)
+    channels: tuple[int, ...] = ()
+    """Convolutions for observations that are boards, maps or pictures: 3 dimensions, of which the
+    first is the layers. Without any, each place is learned on its own."""
 
     def __post_init__(self) -> None:
         if min(self.ticks, self.epochs, self.batches) < 1:
             raise ValueError("ticks, epochs and batches must be at least 1")
         if not (0 <= self.discount <= 1 and 0 <= self.smoothing <= 1):
             raise ValueError("discount and smoothing must be between 0 and 1")
+        if min((*self.hidden, *self.channels), default=1) < 1:
+            raise ValueError("hidden and channels must be at least 1")
         if self.rate <= 0 or self.clip <= 0:
             raise ValueError("rate and clip must be above 0")
 
@@ -202,7 +207,12 @@ class PPO:
 
 
 def make_policies(spec: EnvSpec, config: PPOConfig) -> nn.ModuleDict:
-    return nn.ModuleDict({k: ActorCritic(group, config.hidden) for k, group in spec.groups.items()})
+    return nn.ModuleDict(
+        {
+            name: ActorCritic(group, config.hidden, config.channels)
+            for name, group in spec.groups.items()
+        }
+    )
 
 
 def policies_by_group(policies: nn.ModuleDict) -> dict[str, ActorCritic]:

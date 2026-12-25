@@ -53,6 +53,7 @@ def _parser() -> argparse.ArgumentParser:
         return added
 
     command("doctor", _doctor, "Report what this machine can do.")
+    command("guide", _guide, "Explain how to make a world, on one page.")
     new = command("new", _new, "Make a new world that already runs, trains and displays.")
     new.add_argument("world", help="its name, which is also the name of its folder")
     new.add_argument(
@@ -153,6 +154,11 @@ _ARGUMENTS: dict[str, Callable[[argparse.ArgumentParser], object]] = {
 }
 
 
+def _guide(_: argparse.Namespace) -> int:
+    print((Path(templates.__file__).parents[1] / "guide.txt").read_text("utf-8"), end="")
+    return 0
+
+
 def _doctor(_: argparse.Namespace) -> int:
     for label, value in doctor.report():
         print(f"{label:<12} {value}")
@@ -182,6 +188,7 @@ def _new(arguments: argparse.Namespace) -> int:
     print(f"  wl dev {name}      see it, and edit it while it plays")
     print(f"  wl check {name}    look for mistakes")
     print(f"  wl train {name}    teach its agent")
+    print("  wl guide      how worlds are made, on one page")
     return 0
 
 

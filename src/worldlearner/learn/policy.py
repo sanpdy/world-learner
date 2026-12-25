@@ -22,19 +22,25 @@ class ActorCritic(nn.Module):
 
     Any number of leading dimensions is allowed. Continuous actions are chosen around 0 with the
     bounds at -1 and 1, whatever their units are.
+
+    `channels` are convolutions for the observations that are boards, maps or pictures, which are
+    those with 3 dimensions: layers, rows and columns. What is learned in one place then holds
+    everywhere.
     """
 
-    def __init__(self, group: GroupSpec, hidden: Sequence[int]) -> None:
+    def __init__(
+        self, group: GroupSpec, hidden: Sequence[int], channels: Sequence[int] = ()
+    ) -> None:
         super().__init__()
         self.group = group
-        inputs = sum(math.prod(field.shape) for field in group.observation.values())
+        shapes = [field.shape for field in group.observation.values()]
         self._sizes = [
             len(part.options) if isinstance(part, Discrete) else part.size
             for part in group.action.values()
         ]
         self.outputs = sum(self._sizes)
-        self.actor = _network(inputs, hidden, self.outputs, 0.01)
-        self.critic = _network(inputs, hidden, 1, 1.0)
+        self.actor = _network(shapes, channels, hidden, self.outputs, 0.01)
+        self.critic = _network(shapes, channels, hidden, 1, 1.0)
         self.spread = nn.ParameterDict(
             {
                 name: nn.Parameter(torch.zeros(part.size))
@@ -138,8 +144,57 @@ class ActorCritic(nn.Module):
 _HALF_LOG_TAU = math.log(math.tau) / 2
 
 
-def _network(inputs: int, hidden: Sequence[int], outputs: int, scale: float) -> nn.Sequential:
+class _Look(nn.Module):
+    """Takes a row with everything observed, and runs convolutions over the grids in it."""
+
+    def __init__(self, shapes: Sequence[tuple[int, ...]], channels: Sequence[int]) -> None:
+        super().__init__()
+        self._shapes = list(shapes)
+        self._sizes = [math.prod(shape) for shape in shapes]
+        self.outputs = 0
+        looks: list[nn.Module] = []
+        for shape, size in zip(shapes, self._sizes, strict=True):
+            if len(shape) != 3:
+                self.outputs += size
+                continue
+            layers: list[nn.Module] = []
+            wide, *sides = shape
+            for width in channels:
+                # Large pictures get smaller with every layer.
+                step = 2 if max(sides) > 16 else 1
+                layer = nn.Conv2d(wide, width, 3, step, padding=1)
+                nn.init.orthogonal_(layer.weight, math.sqrt(2))
+                nn.init.zeros_(cast("Tensor", layer.bias))
+                layers += [layer, nn.ReLU()]
+                wide, sides = width, [(side + step - 1) // step for side in sides]
+            looks.append(nn.Sequential(*layers))
+            self.outputs += wide * math.prod(sides)
+        self.looks = nn.ModuleList(looks)
+
+    def forward(self, row: Tensor) -> Tensor:
+        pieces = cast("Sequence[Tensor]", row.split(self._sizes, -1))
+        parts = list(pieces)
+        looks = iter(self.looks)
+        for index, shape in enumerate(self._shapes):
+            if len(shape) == 3:
+                seen = next(looks)(parts[index].reshape(-1, *shape))
+                parts[index] = seen.reshape(*row.shape[:-1], -1)
+        return torch.cat(parts, -1)
+
+
+def _network(
+    shapes: Sequence[tuple[int, ...]],
+    channels: Sequence[int],
+    hidden: Sequence[int],
+    outputs: int,
+    scale: float,
+) -> nn.Sequential:
     layers: list[nn.Module] = []
+    inputs = sum(map(math.prod, shapes))
+    if channels and any(len(shape) == 3 for shape in shapes):
+        look = _Look(shapes, channels)
+        layers.append(look)
+        inputs = look.outputs
     for width in hidden:
         layers += [_linear(inputs, width, math.sqrt(2)), nn.Tanh()]
         inputs = width

@@ -1,4 +1,4 @@
-"""A puzzle: push every crate onto a mark. Every level is new, and every one can be solved.
+"""A puzzle: push every crate onto a mark. There are thousands of levels, and each can be solved.
 
 This file is the whole game, and it is yours to change:
 
@@ -34,8 +34,8 @@ from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
 SECOND = 6  # moves
 WAYS = {"up": (1, 0), "down": (-1, 0), "left": (0, -1), "right": (0, 1)}  # rows and columns
-LEVELS = 60_000
-BACKWARDS = 60  # how many moves away from the solution a level is made
+BOARDS = 40_000  # with 10 levels on each. With too few, they are learned by heart
+BACKWARDS = 300  # how many moves away from the solution the first level is made
 
 
 def make(
@@ -128,31 +128,30 @@ class Crates(TickWorld[State]):
         A player who walks away from a crate and pulls it along does the opposite of pushing it. So
         whatever this leads to can be solved, by doing the opposite in the opposite order.
         """
-        count, squares = LEVELS, self.size**2
-        key = torch.arange(count, device=self.device) + collection * LEVELS
+        squares = self.size**2
+        key = torch.arange(BOARDS, device=self.device) + collection * BOARDS
         dice = Dice(key, torch.zeros_like(key), torch.zeros_like(key))
         wall = dice.uniform(0, 1, squares) < walls
         # The crates begin on the marks, on different squares without a wall, like the player.
         order = (dice.uniform(0, 1, squares) + wall).argsort(1)
         crate, player = order[:, : self.crates], order[:, self.crates : self.crates + 1]
         mark = torch.zeros_like(wall).scatter(1, crate, 1)
-        way = dice.whole(4, 1)
-        for _ in range(BACKWARDS):
-            # Mostly straight on, so that crates get far.
-            way = torch.where(dice.uniform(0, 1, 1) < 0.35, dice.whole(4, 1), way)
+        made: list[tuple[Tensor, Tensor, Tensor, Tensor]] = []
+        for move in range(1, BACKWARDS + 150):
+            way = dice.whole(4, 1)
             to, inside = self._next(player, way)
-            blocked = wall.gather(1, to) | (crate == to).any(1, keepdim=True)
-            goes = inside & ~blocked
+            goes = inside & ~wall.gather(1, to) & (crate != to).all(1, keepdim=True)
             behind, there = self._next(player, _back(way))
-            pulls = goes & there & (dice.uniform(0, 1, 1) < 0.8)
-            crate = torch.where(pulls & (crate == behind), player, crate)
+            crate = torch.where(goes & there & (crate == behind), player, crate)
             player = torch.where(goes, to, player)
-        made = State(wall, mark, crate, player, torch.zeros_like(player))
-        # Only those with something to do for every crate.
-        hard = ~mark.gather(1, crate).any(1)
-        if not hard.any():
+            if move >= BACKWARDS and move % 15 == 0:
+                # Only those with something to do for every crate.
+                hard = ~mark.gather(1, crate).any(1)
+                made.append((wall[hard], mark[hard], crate[hard], player[hard]))
+        wall, mark, crate, player = (torch.cat(part) for part in zip(*made, strict=True))
+        if not len(player):
             raise ValueError("there is no room for a puzzle: use fewer walls or a larger size")
-        return State(*(v[hard] for v in (made.wall, made.mark, made.crate, player, made.facing)))
+        return State(wall, mark, crate, player, torch.zeros_like(player))
 
     def _next(self, square: Tensor, way: Tensor) -> tuple[Tensor, Tensor]:
         """The square one step further, and whether there is one. If not, it is the same one."""

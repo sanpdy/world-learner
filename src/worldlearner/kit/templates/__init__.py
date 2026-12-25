@@ -9,7 +9,7 @@ TEMPLATES = {
     "sumo": "3D with real physics, one against one: robots push each other out of a ring",
     "duel": "2D, one against one: two fighters strike, guard, throw and learn from each other",
     "minichess": "Turn by turn, two players: chess on a small board, learned by playing itself",
-    "crates": "A puzzle: push every crate onto a mark, in levels that are new each time",
+    "crates": "A puzzle: push every crate onto a mark, in thousands of different levels",
     "village": "A society: farmers and woodcutters trade to survive, have children and grow old",
 }
 

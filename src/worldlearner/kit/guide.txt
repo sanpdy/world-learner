@@ -1,0 +1,108 @@
+MAKING A WORLD
+
+A world is a folder with two files: world.py holds the rules, and training.json how to learn them.
+
+    wl new my_world --from runner    copy a template that already trains (wl new --help lists them)
+    wl check my_world                look for mistakes, with the tick and the field where they are
+    wl dev my_world                  open the Studio, which plays the world again after every save
+    wl train my_world                teach it
+    wl evaluate last                 measure it, next to an agent that acts at random
+
+Start from the template that is most like your idea:
+
+    runner      2D movement, jumping, things to collect and avoid
+    walker      3D bodies with motors, moved by real physics
+    duel        two rivals in 2D, with health, timing and guessing
+    sumo        two rivals in 3D, with real physics
+    minichess   players who take turns, and moves that are not always legal
+    crates      a puzzle on a board, with thousands of levels
+    village     many agents who work, trade, are born and die
+
+Change one thing at a time and run wl check after each. Its message names the function to fix.
+
+
+THE PARTS OF world.py
+
+make(worlds, ...)  Returns the world. Every other argument needs a default, and becomes a setting in
+                   the Studio and for --set environment.settings.NAME=VALUE.
+State              A dataclass of tensors with everything that changes. Nothing else may change.
+start(dice)        A State for the beginning of an episode.
+tick(s, act, dice) The rules, once per tick. Give the fields of s new values and return Happened.
+see(s)             What each group of agents observes, as its GroupSpec declares.
+draw(s, world)     The bodies to show for one world.
+
+Only if you need them:
+
+legal(s)           Which options of a choice are allowed now. At least one has to be.
+present(s)         Who is alive, if agents are born and die.
+acting(s)          Whose turn it is, if they do not all act at once.
+numbers(s, world)  Numbers for the screen, such as a score.
+
+
+THREE RULES
+
+1. Many worlds run at once. Every tensor starts with the dimension worlds, and what belongs to
+   agents continues with slots, as in [worlds, slots]. Write torch.where(condition, a, b), never
+   "if tensor:". Look up with gather, and add a dimension with [:, None].
+2. Chance comes from dice, never from torch.rand: dice.uniform(low, high, n) and dice.whole(count, n)
+   give [worlds, n]. Draw for every world, and choose afterwards.
+3. Do not change a tensor that was observed. Write s.x = s.x + 1, not s.x += 1.
+
+
+WHAT AGENTS SEE, DO AND EARN
+
+GroupSpec(slots, observation, action, reward_terms, rivals) describes agents of one sort. Each group
+learns a policy of its own, which all of its slots share.
+
+- Observations: numbers from about -1 to 1, relative to the agent: "the gem is 0.3 to my right", not
+  "the gem is at 7.2". Leave out what is always the same.
+- A Field with the shape (layers, rows, columns) is a board, a map or a picture. Set ppo.channels to
+  [32, 64, 64], and what is learned in one place holds everywhere. A plain network has to learn every
+  square on its own, or learns levels by heart.
+- Actions: Discrete(("left", "right")) is a choice, and Continuous(size, low, high) are numbers.
+- Rewards: a large one for the goal, and small ones that lead there. Give every one a name, so that
+  wl evaluate shows what each paid. It is safest to pay for getting closer, and to charge as much for
+  going away, because then going back and forth earns nothing.
+- over ends the episode because something was decided. Running out of time is added for you.
+
+
+RIVALS
+
+If agents play against each other, set rivals to the name of the reward for winning, which is above 0
+for winners and below 0 for losers. Then the average return says nothing, and training, wl evaluate
+and wl rate measure them in matches instead.
+
+- "opponents" in training.json lets them meet earlier versions of themselves. Without that, they tend
+  to go round in circles and forget how to beat a simple player. Try past 16, share 0.9, habits 2.
+- Give the world a few players with fixed rules (scripted=...), and let them play each other before
+  you train. If the clever one does not win, the rules have a trick that beats everything.
+
+
+PHYSICS
+
+worldlearner.kit.physics runs MuJoCo on the GPU, or on the CPU if there is none. The body is XML. Keep
+qpos and qvel in the State, and pass moved.failed on to Happened: worlds that break down then end
+without anything being learned from them. Give agents angles, speeds and which way is up as they see
+it (up_of, as_seen_by), and not their place in the world.
+
+
+IF IT DOES NOT LEARN
+
+- wl evaluate: does random play ever reach the goal? If not, add a reward that leads there, or let
+  episodes begin closer to it.
+- Does it only learn to stay alive, or to stand still? Then a penalty is larger than anything it can
+  reach. Lower it.
+- "most likely" much worse than "sampled": it gets stuck where both ways look the same. Tell it more
+  about what happened before, or train longer.
+- It scores well but only knows its own levels: make far more of them, and try others.
+- Everything else: more worlds and steps first (they are cheap), then ppo.rate, then ppo.discount.
+  1 / (1 - discount) is how many ticks ahead it looks.
+
+wl train my_world --show lists all settings. --set ppo.rate=0.0003 changes one for this run only.
+
+
+AGENTS THAT NEED TIME TO THINK
+
+worldlearner.core.DenseAsEvents(world, patience=5) runs any of these worlds with agents that answer
+late, wrongly or never, such as language models. Meanwhile they do nothing, which has to be the first
+option of every choice. See worldlearner.learn.converse.

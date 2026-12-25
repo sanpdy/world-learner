@@ -6,6 +6,7 @@ import pytest
 import torch
 from small_worlds import Ledge, Quiz
 from torch import Tensor
+from torch.func import functional_call, vmap
 
 from worldlearner.core import (
     BadConfig,
@@ -113,6 +114,47 @@ def test_actions_are_drawn_with_the_probability_that_is_reported() -> None:
 
     sent = policy.to_env({"pick": picked, "push": torch.tensor([[0.0, 1.0], [-9.0, 0.5]])})
     assert sent["push"].tolist() == [[5.0, 10.0], [0.0, 7.5]]
+
+
+def test_convolutions_see_the_same_thing_everywhere() -> None:
+    group = GroupSpec(
+        1, {"me": Field((2,)), "map": Field((3, 9, 9))}, {"go": Discrete(("left", "right"))}
+    )
+    policy = ActorCritic(group, (16,), (4, 8))
+    look = policy.actor[0]
+    board = torch.zeros(5, 2, 3, 9, 9)
+    board[..., 1, 3, 3] = 1
+    row = policy.row({"me": torch.full((5, 2, 2), 7.0), "map": board})
+    seen = look(row)
+    assert seen.shape == (5, 2, 2 + 8 * 9 * 9)
+    assert (seen[..., :2] == 7).all()  # what is not a grid stays as it is
+    moved = look(policy.row({"me": torch.zeros(5, 2, 2), "map": board.roll((2, 1), (-2, -1))}))
+    here, there = (v[..., 2:].view(5, 2, 8, 9, 9) for v in (seen, moved))
+    assert here.abs().sum() > 0
+    assert torch.allclose(here.roll((2, 1), (-2, -1)), there, atol=1e-6)
+    # Several versions can look at once, as opponents do.
+    other = ActorCritic(group, (16,), (4, 8))
+    both = [dict(p.actor.named_parameters()) for p in (policy, other)]
+    stacked = {k: torch.stack([v[k] for v in both]) for k in both[0]}
+
+    def one(parameters: dict[str, Tensor], seen: Tensor) -> Tensor:
+        return functional_call(policy.actor, parameters, (seen,))
+
+    at_once = vmap(one, (0, None))(stacked, row)
+    assert torch.allclose(at_once, torch.stack([policy.actor(row), other.actor(row)]), atol=1e-5)
+    # Without them the network is the same as before, so that old Checkpoints still fit.
+    assert set(ActorCritic(group, (16,)).state_dict()) == {
+        f"{net}.{layer}.{part}"
+        for net in ("actor", "critic")
+        for layer in (0, 2)
+        for part in ("weight", "bias")
+    }
+
+
+def test_large_pictures_get_smaller() -> None:
+    group = GroupSpec(1, {"eye": Field((3, 64, 48))}, {"go": Discrete(("left", "right"))})
+    policy = ActorCritic(group, (16,), (8, 8, 8))
+    assert policy.actor[0](torch.zeros(2, 3 * 64 * 48)).shape == (2, 8 * 16 * 12)
 
 
 def test_without_random_numbers_the_most_likely_action_is_taken() -> None:

@@ -263,3 +263,9 @@ def test_a_world_can_be_seen_from_above(place: Path) -> None:
     edit(place, 'color="gold"', 'color="golden"')
     with pytest.raises(ValueError, match="gem cannot be 'golden'"):
         make("game", 1, {}, place)
+
+
+def test_the_guide_knows_every_template(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["guide"]) == 0
+    said = capsys.readouterr().out
+    assert all(f"    {name}  " in said for name in templates.TEMPLATES)
