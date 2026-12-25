@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { firstWorld, get, post, type Config, type Detail, type Entry, type Preview, type Status, type World } from "./api";
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
@@ -42,6 +42,9 @@ export function App() {
   const [mode, setMode] = useKept<Mode>("mode", "Train");
   useEffect(() => void (firstWorld && setMode("Build")), [setMode]);
   const [chosen, setChosen] = useKept<string | null>("run", null);
+  /** The world that everything is about. "" is all of them, and null that nobody has chosen yet. */
+  const [place, setPlace] = useKept<string | null>("world", null);
+  useEffect(() => void (firstWorld && setPlace(firstWorld)), [setPlace]);
   const [compared, setCompared] = useState<string[]>([]);
   /** The step that is watched, or null to follow the newest Checkpoint. */
   const [step, setStep] = useState<number | null>(null);
@@ -75,17 +78,33 @@ export function App() {
       (found) => {
         setWorlds(found.worlds);
         setTemplates(found.templates);
-        const first = firstWorld ?? Object.keys(found.worlds)[0]!;
-        setDraft((d) => ({ ...d, preset: d.preset || first }));
       },
       (error: Error) => setNotice({ text: error.message, bad: true }),
     );
   }, [mode]); // training.json may have been edited since
 
+  const worldOf = useMemo(() => {
+    const names = new Map(Object.entries(worlds).map(([name, { config }]) => [(config.environment as Config | undefined)?.name, name]));
+    return (run: Entry) => names.get(run.world) ?? run.world;
+  }, [worlds]);
+  const ready = runs !== null && Object.keys(worlds).length > 0;
+  const places = [...new Set([...Object.keys(worlds), ...(ready ? runs.map(worldOf) : [])])].filter(Boolean);
+  const listed = useMemo(() => (runs ?? []).filter((run) => !place || worldOf(run) === place), [runs, place, worldOf]);
+  const lost = place === null || (place !== "" && !places.includes(place));
   useEffect(() => {
-    if (runs && !runs.some((run) => run.id === selected)) setSelected(runs[0]?.id ?? null);
-    if (runs && !runs.length) setMode("Build");
-  }, [runs, selected, setMode]);
+    if (!ready || !lost) return;
+    const run = runs.find((run) => run.id === selected);
+    setPlace(run ? worldOf(run) : Object.keys(worlds)[0]!);
+  }, [ready, lost, runs, selected, worlds, worldOf, setPlace]);
+  useEffect(() => {
+    if (ready && !lost && !listed.some((run) => run.id === selected)) setSelected(listed[0]?.id ?? null);
+  }, [ready, lost, listed, selected]);
+  const nothing = ready && !lost && !listed.length;
+  useEffect(() => void (nothing && setMode("Build")), [nothing, place, setMode]);
+  const choose = (world: string) => {
+    setPlace(world);
+    setCompared([]);
+  };
   useEffect(() => {
     setChosen(selected);
     setStep(null);
@@ -94,6 +113,11 @@ export function App() {
   }, [selected, setChosen]);
 
   const entry = runs?.find((run) => run.id === selected);
+  // A new Run is always in the world that is shown.
+  const current = place || (entry ? worldOf(entry) : "");
+  useEffect(() => {
+    if (current) setDraft((d) => (d.preset === current ? d : { preset: current, name: "", seed: 0, changes: {} }));
+  }, [current]);
   const run = selected ? known[selected]?.detail : undefined;
   const config = useMemo(() => (run ? runSettings(run) : {}), [run]);
   const samples = useMemo(() => run?.replays.filter((r) => r.label === "sample") ?? [], [run]);
@@ -152,7 +176,7 @@ export function App() {
     act(`Making the world ${name}`, async () => {
       const made = await post<World>("/worlds", { name, template });
       setWorlds((before) => ({ ...before, [name]: made }));
-      setDraft({ preset: name, name: "", seed: 0, changes: {} });
+      choose(name);
       setMode("Build");
       setWindow(null);
     });
@@ -241,6 +265,15 @@ export function App() {
         <span className="crumb">{entry ? entry.name : "WorldLearner Studio"}</span>
       </div>
       <header>
+        <label className="place">
+          <span>world</span>
+          <select value={place ?? ""} title="Everything below is about this world" onChange={(e) => choose(e.target.value)}>
+            {places.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+            <option value="">All worlds</option>
+          </select>
+        </label>
         <div role="tablist" className="modes" aria-label="Workspaces">
           {MODES.map((name) => (
             <button key={name} role="tab" aria-selected={mode === name} onClick={() => setMode(name)}>
@@ -254,11 +287,11 @@ export function App() {
       </header>
       <main className={`${panels.left ? "" : "nl"} ${panels.right ? "" : "nr"} ${panels.lower ? "" : "nb"}`}>
         {panels.left && (
-          <RunList runs={runs} selected={selected} compared={compared} onSelect={setSelected} onCompare={compare} onNew={() => setMode("Build")} />
+          <RunList runs={ready ? listed : null} world={place ?? ""} worldOf={worldOf} onWorld={choose} selected={selected} compared={compared} onSelect={setSelected} onCompare={compare} onNew={() => setMode("Build")} />
         )}
         <Stage
           replay={replay}
-          hint={building ? "Playing the world for the first time" : hint(run, runs, watched)}
+          hint={building ? "Playing the world for the first time" : hint(run, runs && listed, watched)}
           caption={building ? playedBy(building, preview) : caption(run, watched, picked)}
           {...{ playing, speed, loop, follow, flat, setPlaying, view, frame }}
         />
@@ -380,6 +413,10 @@ function caption(run: Detail | undefined, watched: number | null, picked: string
 
 function RunList(props: {
   runs: Entry[] | null;
+  /** Whose Runs these are, or "" for those of all worlds. */
+  world: string;
+  worldOf: (run: Entry) => string;
+  onWorld: (world: string) => void;
   selected: string | null;
   compared: string[];
   onSelect: (id: string) => void;
@@ -394,18 +431,30 @@ function RunList(props: {
     rows.push([run, depth]);
     for (const child of runs) if (parentOf(child) === run.id) add(child, depth + 1);
   };
-  for (const run of runs) if (!known.has(parentOf(run))) add(run, 0);
+  // Each world together, and the one with the newest Run first.
+  const worlds = [...new Set(runs.map(props.worldOf))];
+  for (const world of worlds)
+    for (const run of runs) if (props.worldOf(run) === world && !known.has(parentOf(run))) add(run, 0);
+  const starts = (i: number) => !props.world && (i === 0 || props.worldOf(rows[i]![0]) !== props.worldOf(rows[i - 1]![0]));
   return (
     <aside className="panel left" aria-label="Runs">
       <h2>
-        Runs
+        <span>{props.world ? `Runs in ${props.world}` : "Runs in all worlds"}</span>
         <button onClick={props.onNew}>New</button>
       </h2>
-      {rows.map(([run, depth]) => {
+      {rows.map(([run, depth], i) => {
         const at = props.compared.indexOf(run.id);
         const color = run.id === props.selected ? SERIES[0] : at >= 0 ? SERIES[at + 1] : undefined;
         return (
-          <div key={run.id} className="row" data-selected={run.id === props.selected} style={{ paddingLeft: 10 + depth * 14 }}>
+          <Fragment key={run.id}>
+          {starts(i) && (
+            <h3>
+              <button title="Show only this world" onClick={() => props.onWorld(props.worldOf(run))}>
+                {props.worldOf(run) || "damaged"}
+              </button>
+            </h3>
+          )}
+          <div className="row" data-selected={run.id === props.selected} style={{ paddingLeft: 10 + depth * 14 }}>
             <button className="name" aria-pressed={run.id === props.selected} title={run.id} onClick={() => props.onSelect(run.id)}>
               <i className={`state ${run.status}`} title={run.status}>
                 {MARKS[run.status]}
@@ -424,9 +473,10 @@ function RunList(props: {
               <i style={color ? { background: color, borderColor: color } : undefined} />
             </button>
           </div>
+          </Fragment>
         );
       })}
-      {props.runs && !rows.length && <p className="note">No Runs yet.</p>}
+      {props.runs && !rows.length && <p className="note">No Runs yet. Each training of this world will be one.</p>}
     </aside>
   );
 }
@@ -953,15 +1003,7 @@ function Build(props: {
         </button>
       </div>
       <section>
-        <h2>New Run</h2>
-        <label className="setting">
-          <span>world</span>
-          <select value={draft.preset} onChange={(e) => setDraft({ ...draft, preset: e.target.value, changes: {} })}>
-            {Object.keys(worlds).map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-        </label>
+        <h2>New Run{draft.preset && ` in ${draft.preset}`}</h2>
         <label className="setting">
           <span>name</span>
           <input value={draft.name} placeholder={draft.preset} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
@@ -971,6 +1013,7 @@ function Build(props: {
           <input type="number" min={0} value={draft.seed} onChange={(e) => setDraft({ ...draft, seed: Math.max(0, Math.trunc(e.target.valueAsNumber || 0)) })} />
         </label>
       </section>
+      {draft.preset && !world && <p className="note">The folder of {draft.preset} is not here. Its Runs can still be watched.</p>}
       {world?.error && <p className="note">⚠ {world.error}</p>}
       {world?.folder && (
         <p className="note path" title={world.folder}>

@@ -106,6 +106,7 @@ try {
   await page.getByText("meteors as it is now, played at random").waitFor({ timeout: 30_000 });
   await page.getByText(/No problems found/).waitFor({ timeout: 30_000 });
   say("a new world plays before it is trained");
+  must((await page.locator(".left .row").count()) === 0, "it does not show the Runs of other worlds");
   await picture("8-world");
   await page.getByLabel("steps", { exact: true }).fill("400000");
   await button("Start Run").click();
@@ -170,6 +171,12 @@ try {
   await page.keyboard.press("d");
   say("agents play against others and are rated");
 
+  const world = page.locator("header select");
+  await world.selectOption({ label: "All worlds" });
+  await page.locator(".left h3", { hasText: "my_duel" }).waitFor();
+  await picture("14-all-worlds");
+  await page.locator(".left h3 button", { hasText: "meteors" }).click();
+  must((await world.inputValue()) === "meteors", "the Runs of all worlds are shown by world");
   await page.locator(".left .row", { hasText: "meteors" }).first().click();
   await page.keyboard.press("2");
   await page.getByText("edited since").waitFor();
