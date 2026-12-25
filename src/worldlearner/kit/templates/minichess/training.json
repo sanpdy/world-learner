@@ -1,13 +1,13 @@
 {
   "environment": {
-    "worlds": 512
+    "worlds": 8192
   },
-  "steps": 6000000,
-  "checkpoint_every": 250000,
+  "steps": 50000000,
+  "checkpoint_every": 5000000,
   "ppo": {
-    "ticks": 64,
+    "ticks": 32,
     "epochs": 4,
-    "batches": 8,
+    "batches": 16,
     "rate": 0.0007,
     "policy_change": 0.01,
     "normalize": true,

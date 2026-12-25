@@ -1,9 +1,9 @@
 {
   "environment": {
-    "worlds": 2048
+    "worlds": 8192
   },
-  "steps": 60000000,
-  "checkpoint_every": 5000000,
+  "steps": 150000000,
+  "checkpoint_every": 15000000,
   "opponents": {
     "past": 8,
     "share": 0.9,

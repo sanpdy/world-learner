@@ -1,9 +1,9 @@
 {
   "environment": {
-    "worlds": 2048
+    "worlds": 8192
   },
-  "steps": 30000000,
-  "checkpoint_every": 2500000,
+  "steps": 100000000,
+  "checkpoint_every": 10000000,
   "ppo": {
     "ticks": 24,
     "epochs": 5,
