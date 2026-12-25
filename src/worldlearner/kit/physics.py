@@ -33,6 +33,10 @@ _FORMS: dict[int, Form] = {
 }
 
 
+ROOM = 2
+"""How many times as much room for contacts as MuJoCo Warp takes by itself."""
+
+
 class Moved(NamedTuple):
     place: Tensor
     """`[worlds, places]`: MuJoCo's qpos. A free body has x, y, z and its rotation, w first."""
@@ -162,7 +166,10 @@ class _Gpu:
         with warp.ScopedDevice(warp.device_from_torch(torch.zeros(0, device=device).device)):
             there: Any = mujoco_warp.put_model(model)
             there.opt.warn_overflow = 0  # stopping the solver early is routine
-            data: Any = mujoco_warp.make_data(model, nworld=worlds)
+            # It guesses how many contacts and limits can push at once from a robot at rest. Several
+            # that are tangled up need more.
+            guess = mujoco_warp.make_data(model, nworld=1).njmax
+            data: Any = mujoco_warp.make_data(model, nworld=worlds, njmax=ROOM * guess)
             with warp.ScopedCapture() as capture:
                 for _ in range(repeats):
                     mujoco_warp.step(there, data)
@@ -181,6 +188,7 @@ class _Gpu:
         self._speed.copy_(speed)
         self._control.copy_(control)
         self._warm.zero_()
+        self._overflow.zero_()  # it only ever adds to them, so one failure would last for ever
         # In PyTorch's own queue, so that neither reads what the other has not finished.
         stream = self._warp.stream_from_torch(torch.cuda.current_stream(self._place.device))
         self._warp.capture_launch(self._graph, stream=stream)

@@ -199,6 +199,11 @@ def test_broken_physics_ends_one_world_and_is_counted(tmp_path: Path, device: st
     assert step.world_error.tolist() == [0, 1, 0]
     assert step.world_ended.tolist() == [False, True, False]
     assert all(v.isfinite().all() for v in step.ready["wrestler"].observation.values())
+    if device == "cuda":  # as if there had been no room for a contact
+        env.physics._engine._overflow[2] = env.physics._engine._full
+    for _ in range(3):  # and the world is well again
+        step = env.step({"wrestler": {"motors": torch.zeros(3, 2, env.joints, device=device)}})
+        assert not step.world_error.any()
 
 
 def solve(size: int, walls: set[Square], marks: set[Square], start: Any) -> list[int]:
