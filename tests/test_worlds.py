@@ -49,7 +49,10 @@ def config(place: Path, **more: Any) -> dict[str, Any]:
 @pytest.mark.parametrize("template", templates.TEMPLATES)
 def test_every_template_is_ready_to_use(template: str, tmp_path: Path) -> None:
     templates.copy(template, tmp_path / "fresh")
-    report = preview.check("fresh", tmp_path, preview.saved_settings("fresh", tmp_path))
+    settings = preview.saved_settings("fresh", tmp_path)
+    if template == "realm":  # its episodes are long, and it has many people
+        settings |= {"minutes": 1.0, "people": 80}
+    report = preview.check("fresh", tmp_path, settings)
     assert report.ok, report.problems
     assert report.seen["world endings"]
     with pytest.raises(FileExistsError):

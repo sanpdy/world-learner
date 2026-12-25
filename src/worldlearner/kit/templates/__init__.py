@@ -11,6 +11,7 @@ TEMPLATES = {
     "minichess": "Turn by turn, two players: chess on a small board, learned by playing itself",
     "crates": "A puzzle: push every crate onto a mark, in thousands of different levels",
     "village": "A society: farmers and woodcutters trade to survive, have children and grow old",
+    "realm": "A living map in pixels: villages farm, build, claim land and go to war as kingdoms",
 }
 
 

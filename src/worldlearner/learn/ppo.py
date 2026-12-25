@@ -174,6 +174,7 @@ class PPO:
             for key, value in self._collector.tallies[name].take().items():
                 report[f"{name}/{key}"] = value
             if len(rows):
+                self._refuse_nonsense(name, experience, rows)
                 learned = self._learn(
                     policy, experience, rows, config.clip * left, self._rates[name]
                 )
@@ -187,6 +188,24 @@ class PPO:
         report["failed_worlds"] = float(self._collector.failures)
         self._collector.failures.zero_()
         return report
+
+    def _refuse_nonsense(self, name: str, e: Experience, rows: Tensor) -> None:
+        """One number that is not finite would ruin everything that was learned, and not be seen."""
+        found = {
+            "a reward": e.reward,
+            **{f"what it sees ({k})": v for k, v in e.observation.items()},
+        }
+        fine = torch.stack([v.flatten(0, 2)[rows].isfinite().all() for v in found.values()])
+        if not fine.all():
+            bad = [
+                what
+                for what, good in zip(found, cast("list[bool]", fine.tolist()), strict=True)
+                if not good
+            ]
+            raise ValueError(
+                f"{name}: {' and '.join(bad)} was not a finite number. That often comes from "
+                "dividing by zero. Nothing was learned from it, and wl check can say more"
+            )
 
     def _learn(
         self, policy: ActorCritic, e: Experience, rows: Tensor, clip: float, rate: Tensor

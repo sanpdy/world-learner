@@ -13,6 +13,7 @@ import numpy as np
 
 type Floats = np.ndarray[Any, np.dtype[np.float32]]
 type Integers = np.ndarray[Any, np.dtype[np.int32]]
+type Bytes = np.ndarray[Any, np.dtype[np.uint8]]
 type Vector = tuple[float, float, float]
 
 NOBODY = -1
@@ -41,6 +42,12 @@ class Value(NamedTuple):
     high: float = 1.0
 
 
+type Picture = tuple[str, ...]
+"""A small drawing: rows from top to bottom, with a letter for each pixel. `SceneDescription.colors`
+says what the letters mean. A dot is empty, and 1 and 2 are the light and the dark color of the side
+that something belongs to."""
+
+
 @dataclasses.dataclass(frozen=True)
 class Kind:
     """What entities of one sort have in common."""
@@ -50,11 +57,48 @@ class Kind:
     values: tuple[Value, ...] = ()
     color: Color | None = None
     """Without one, the viewer picks."""
+    pictures: tuple[Picture, ...] = ()
+    """For worlds with layers: how it looks, and then the steps of its walk, if it has any."""
+    side: str = ""
+    """The value that says which side it belongs to: a tile of the layer that shows areas."""
 
     def __post_init__(self) -> None:
         if self.color not in (None, *get_args(Color)):
             known = ", ".join(get_args(Color))
             raise ValueError(f"{self.name} cannot be {self.color!r}. The colors are {known}")
+        if self.side and self.side not in {value.name for value in self.values}:
+            raise ValueError(f"{self.name}: side names {self.side}, which is not one of its values")
+
+
+class Tile(NamedTuple):
+    """What a square of a layer can be."""
+
+    name: str
+    color: str = ""
+    """As #rrggbb. A square without a color shows what is below."""
+    height: int = 0
+    """Higher ground throws a shadow on lower ground. Below 0 it is water, and it moves."""
+    pictures: tuple[Picture, ...] = ()
+    """What stands there, and variants of it. They may be larger than the square, and then reach
+    above it."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Layer:
+    """A map of squares, spread evenly from `low` to `high` as seen from above."""
+
+    name: str
+    columns: int
+    rows: int
+    tiles: tuple[Tile, ...]
+    look: Literal["ground", "things", "areas"] = "ground"
+    """The ground itself, things that stand on it, or who owns it, shown by borders."""
+
+    def __post_init__(self) -> None:
+        if not 0 < len(self.tiles) <= 256:
+            raise ValueError(f"the layer {self.name} needs from 1 to 256 tiles")
+        if self.columns < 1 or self.rows < 1:
+            raise ValueError(f"the layer {self.name} has no squares")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,7 +120,22 @@ class SceneDescription:
     follow: str = ""
     """The kind that viewers should keep in sight, if its first one moves about."""
 
+    layers: tuple[Layer, ...] = ()
+    """Maps of squares, from the lowest to the highest. Only for scenes that are seen from above."""
+    colors: Mapping[str, str] = dataclasses.field(default_factory=dict[str, str])
+    """The letters in pictures, as #rrggbb."""
+
     def __post_init__(self) -> None:
+        if self.layers and self.seen_from != "above":
+            raise ValueError("a scene with layers must be seen from above")
+        drawn = [(kind.name, kind.pictures) for kind in self.kinds]
+        drawn += [(tile.name, tile.pictures) for layer in self.layers for tile in layer.tiles]
+        for name, pictures in drawn:
+            for picture in pictures:
+                if len({len(row) for row in picture}) != 1:
+                    raise ValueError(f"a picture of {name} has rows of different lengths")
+                if unknown := set("".join(picture)) - {".", "1", "2"} - set(self.colors):
+                    raise ValueError(f"a picture of {name} uses {sorted(unknown)}, without colors")
         if self.follow and self.follow not in {kind.name for kind in self.kinds}:
             raise ValueError(f"follow: there is no Kind {self.follow}")
         if self.seen_from not in ("side", "above"):
@@ -86,6 +145,11 @@ class SceneDescription:
     def width(self) -> int:
         """How many values each row of `SceneFrame.values` has."""
         return max((len(kind.values) for kind in self.kinds), default=0)
+
+    @property
+    def squares(self) -> int:
+        """How many there are in all layers together."""
+        return sum(layer.columns * layer.rows for layer in self.layers)
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -100,7 +164,29 @@ class SceneDescription:
             shapes = tuple(Shape(f, tuple(size), _vector(at)) for f, size, at in kind["shapes"])
             if unknown := {shape.form for shape in shapes} - set(get_args(Form)):
                 raise ValueError(f"unknown shapes: {sorted(unknown)}")
-            kinds.append(Kind(kind["name"], shapes, values(kind["values"]), kind.get("color")))
+            kinds.append(
+                Kind(
+                    kind["name"],
+                    shapes,
+                    values(kind["values"]),
+                    kind.get("color"),
+                    _pictures(kind.get("pictures", ())),
+                    kind.get("side", ""),
+                )
+            )
+        layers = tuple(
+            Layer(
+                layer["name"],
+                layer["columns"],
+                layer["rows"],
+                tuple(
+                    Tile(name, color, height, _pictures(drawn))
+                    for name, color, height, drawn in layer["tiles"]
+                ),
+                layer["look"],
+            )
+            for layer in given.get("layers", ())
+        )
         return cls(
             given["dimensions"],
             given["seconds_per_tick"],
@@ -110,7 +196,13 @@ class SceneDescription:
             values(given["numbers"]),
             given.get("seen_from", "side"),
             given.get("follow", ""),
+            layers,
+            given.get("colors", {}),
         )
+
+
+def _pictures(given: Sequence[Sequence[str]]) -> tuple[Picture, ...]:
+    return tuple(tuple(picture) for picture in given)
 
 
 def _vector(given: Sequence[float]) -> Vector:
@@ -151,6 +243,8 @@ class SceneFrame:
     events: tuple[SceneEvent, ...] = ()
     final: bool = False
     """The episode ends with this frame."""
+    cells: Bytes = dataclasses.field(default_factory=lambda: np.zeros(0, np.uint8))
+    """Which of its tiles each square is: layer after layer, each from the lowest y and x."""
 
     def check(self, description: SceneDescription) -> None:
         """Raise `ValueError` if the frame does not fit the description."""
@@ -171,6 +265,17 @@ class SceneFrame:
                 )
             if not np.isfinite(array).all():
                 raise ValueError(f"tick {self.tick}: {name} has a number that is not finite")
+        if self.cells.dtype != np.uint8 or self.cells.shape != (description.squares,):
+            raise ValueError(
+                f"tick {self.tick}: cells is {self.cells.dtype} {self.cells.shape}, "
+                f"expected uint8 ({description.squares},)"
+            )
+        start = 0
+        for layer in description.layers:
+            end = start + layer.columns * layer.rows
+            if self.cells[start:end].max() >= len(layer.tiles):
+                raise ValueError(f"tick {self.tick}: {layer.name} has a tile that is not described")
+            start = end
         if len(np.unique(self.entity)) != count:
             raise ValueError(f"tick {self.tick}: two entities have the same identity")
         if ((self.kind < 0) | (self.kind >= len(description.kinds))).any():

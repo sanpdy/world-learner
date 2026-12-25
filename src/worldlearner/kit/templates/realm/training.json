@@ -1,0 +1,19 @@
+{
+  "environment": {
+    "worlds": 512
+  },
+  "steps": 150000000,
+  "checkpoint_every": 25000000,
+  "sample_ticks": 1200,
+  "ppo": {
+    "ticks": 32,
+    "epochs": 2,
+    "batches": 16,
+    "rate": 0.0005,
+    "normalize": true,
+    "activation": "elu",
+    "discount": 0.99,
+    "entropy": 0.01,
+    "hidden": [128, 128]
+  }
+}

@@ -2,6 +2,7 @@
 
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { PixelMap } from "./pixels";
 import type { Frame, Replay, Shape } from "./replay";
 
 const COLORS: Record<string, string> = {
@@ -79,6 +80,8 @@ export class Viewport {
   private readonly watcher: ResizeObserver;
   private parts: Part[] = [];
   private replay: Replay | null = null;
+  /** For worlds that are made of squares. */
+  private map: PixelMap | null = null;
   /** How many bodies of a kind can be drawn at most. */
   private room = -1;
   private flat = false;
@@ -140,9 +143,27 @@ export class Viewport {
       mesh.dispose();
     }
     this.parts = [];
+    if (this.map) {
+      this.stage.remove(this.map.group);
+      this.map.dispose();
+      this.map = null;
+    }
     this.marks = replay ? marksOf(replay) : [];
     if (replay) {
+      const flying = !replay.scene.layers?.length;
+      if (!flying) {
+        this.map = new PixelMap(replay.scene, room);
+        this.stage.add(this.map.group);
+      }
+      this.floor.visible = flying && !this.flat;
+      // Beyond the map there is more of what is at its edge: the first tile.
+      this.stage.background = new T.Color(replay.scene.layers?.[0]?.tiles[0]?.[1] || "#1c191a");
+      this.controls.enableRotate = flying;
+      this.controls.zoomToCursor = !flying;
+      this.controls.mouseButtons.LEFT = flying ? T.MOUSE.ROTATE : T.MOUSE.PAN;
+      this.controls.touches.ONE = flying ? T.TOUCH.ROTATE : T.TOUCH.PAN;
       replay.scene.kinds.forEach((kind, index) => {
+        if (this.map && kind.pictures?.length) return;
         const shades = Object.values(COLORS);
         const color = COLORS[kind.color ?? ""] ?? shades[index % shades.length];
         const material = () => (this.flat ? new T.MeshBasicMaterial({ color }) : new T.MeshStandardMaterial({ color, roughness: 0.75 }));
@@ -164,9 +185,6 @@ export class Viewport {
   drawFlat(flat: boolean) {
     if (flat === this.flat) return;
     this.flat = flat;
-    // A long lens from far away has almost no perspective.
-    this.camera.fov = flat ? 3 : 32;
-    this.camera.updateProjectionMatrix();
     this.floor.visible = !flat;
     const { replay, time } = this;
     this.replay = null;
@@ -180,6 +198,9 @@ export class Viewport {
   frameAll() {
     if (!this.replay) return;
     const { low, high, dimensions, seen_from } = this.replay.scene;
+    // A long lens from far away has almost no perspective.
+    const straight = this.flat || !!this.map;
+    this.camera.fov = straight ? 3 : 32;
     const above = seen_from === "above";
     const box = new T.Box3(new T.Vector3(...low), new T.Vector3(...high));
     const size = box.getSize(new T.Vector3());
@@ -187,7 +208,7 @@ export class Viewport {
     const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
     this.focus = null;
     const from = above
-      ? new T.Vector3(0, this.flat ? -1e-4 : -0.3, 1)
+      ? new T.Vector3(0, straight ? -1e-4 : -0.3, 1)
       : dimensions === 2
         ? new T.Vector3(0, -1, this.flat ? 0 : 0.2)
         : new T.Vector3(0.55, -1, 0.6);
@@ -197,14 +218,14 @@ export class Viewport {
     const up = new T.Vector3().crossVectors(from, right);
     let distance = 0.1;
     for (let i = 0; i < 8; i++) {
-      const corner = new T.Vector3(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(0.56);
+      const corner = new T.Vector3(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(this.map ? 0.5 : 0.56);
       const across = Math.max(Math.abs(corner.dot(right)) / this.camera.aspect, Math.abs(corner.dot(up)));
       distance = Math.max(distance, across / half + corner.dot(from));
     }
     this.camera.position.copy(middle).addScaledVector(from, distance);
     // The less there is in between, the better near and far things can be told apart.
-    this.camera.near = this.flat ? distance / 5 : 0.01;
-    this.camera.far = this.flat ? distance * 5 : 2000;
+    this.camera.near = straight ? distance / 20 : 0.01;
+    this.camera.far = straight ? distance * 5 : 2000;
     this.camera.updateProjectionMatrix();
     this.controls.target.copy(middle);
     this.controls.update();
@@ -216,7 +237,7 @@ export class Viewport {
     const unit = 10 ** Math.floor(Math.log10(reach / 8));
     const tile = [1, 2, 5, 10].map((n) => n * unit).find((n) => n >= reach / 12)!;
     ((this.floor.material as T.MeshLambertMaterial).map as T.Texture).repeat.setScalar((reach * 40) / (tile * 2));
-    this.stage.fog = this.flat ? null : new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
+    this.stage.fog = straight ? null : new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
     this.light.position.copy(middle).add(new T.Vector3(-0.4, -0.7, 1.2).multiplyScalar(reach * 1.5));
     this.light.target.position.copy(middle);
     const shadow = this.light.shadow.camera;
@@ -324,6 +345,8 @@ export class Viewport {
     const part = b === a ? 0 : (tick - a.tick) / (b.tick - a.tick);
     const later = sameOrder(a, b) ? null : new Map(Array.from(b.entity, (id, i) => [id, i]));
     const used = this.parts.map(() => 0);
+    this.map?.begin(a.cells, Math.max(0, this.time));
+    const { width } = this.replay;
     for (let i = 0; i < a.entity.length; i++) {
       const j = later ? (later.get(a.entity[i]!) ?? -1) : i;
       put(a, i, P, Q);
@@ -331,6 +354,15 @@ export class Viewport {
         put(b, j, P2, Q2);
         P.lerp(P2, part);
         Q.slerp(Q2, part);
+      }
+      const looks = scene.kinds[a.kind[i]!]!;
+      if (this.map && looks.pictures?.length) {
+        const [x, y] = [b.position[j * 3]! - a.position[i * 3]!, b.position[j * 3 + 1]! - a.position[i * 3 + 1]!];
+        const side = looks.side ? a.values[i * width + looks.values.findIndex(([name]) => name === looks.side)]! : 0;
+        const walks = j >= 0 && Math.abs(x) + Math.abs(y) > 1e-3;
+        // Everybody starts with another foot.
+        this.map.add(a.kind[i]!, P.x, P.y, side, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
+        continue;
       }
       M.compose(P, Q, ONE);
       this.parts.forEach(({ kind, mesh, offset }, k) => {
@@ -341,7 +373,8 @@ export class Viewport {
       mesh.count = used[k]!;
       mesh.instanceMatrix.needsUpdate = true;
     });
-    const recent = this.marks.filter(({ time }) => this.time >= time && this.time < time + MARK);
+    this.map?.end();
+    const recent = this.map ? [] : this.marks.filter(({ time }) => this.time >= time && this.time < time + MARK);
     this.rings.forEach((ring, k) => {
       const mark = recent[k];
       ring.visible = !!mark;

@@ -173,7 +173,9 @@ export function useLive(run: string | null): { live: Live | null; next: () => vo
         const { pieces } = await post<{ pieces: { name: string; number: number; step: number; world: number }[] }>(`/runs/${run}/live`, { after });
         // Those who come later do not want to see what happened before.
         for (const piece of after < 0 ? pieces.slice(-1) : pieces) {
-          const replay = await readReplay(await bytes(`/runs/${run}/live/${piece.name}`));
+          const file = await bytes(`/runs/${run}/live/${piece.name}`);
+          if (over || !file.byteLength) return; // the training has just ended
+          const replay = await readReplay(file);
           if (over) return;
           after = piece.number;
           const seconds = (replay.frames.at(-1)!.tick - replay.frames[0]!.tick) * replay.scene.seconds_per_tick;

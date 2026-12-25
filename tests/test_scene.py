@@ -14,6 +14,7 @@ import pytest
 from worldlearner.scene import (
     BadReplay,
     Kind,
+    Layer,
     Recording,
     Replay,
     SceneDescription,
@@ -21,6 +22,7 @@ from worldlearner.scene import (
     SceneFrame,
     Shape,
     Stream,
+    Tile,
     Value,
 )
 from worldlearner.scene import replay as replay_module
@@ -121,7 +123,7 @@ def test_damage_is_noticed(full: Path) -> None:
 def test_other_files_and_versions_are_refused(full: Path) -> None:
     contents = full.read_bytes()
     for wrong, complaint in (
-        (contents[:8] + struct.pack("<I", 2) + contents[12:], "format 2"),
+        (contents[:8] + struct.pack("<I", 3) + contents[12:], "format 3"),
         (b"PK" + contents, "not a replay"),
         (contents[:10], "cannot be read"),
         (contents[:12], "holds no frames"),
@@ -247,3 +249,59 @@ print(sorted({"torch", "gymnasium", "mujoco", "warp"} & sys.modules.keys()))
         [sys.executable, "-c", script, str(full)], capture_output=True, text=True, check=True
     )
     assert done.stdout.split("\n")[:2] == [str(201 - 200 // 3), "[]"]
+
+
+ISLAND = SceneDescription(
+    dimensions=3,
+    seconds_per_tick=0.25,
+    low=(0, 0, 0),
+    high=(3, 2, 1),
+    kinds=(Kind("person", (), (Value("land", 0, 1),), pictures=(("1s", "2."),), side="land"),),
+    seen_from="above",
+    layers=(
+        Layer("ground", 3, 2, (Tile("sea", "#123456", -1), Tile("grass", "#335533"))),
+        Layer("plants", 3, 2, (Tile("nothing"), Tile("tree", pictures=(("s", "s"),))), "things"),
+    ),
+    colors={"s": "#aa8866"},
+)
+
+
+def island(tick: int, *, cells: list[int] | None = None) -> SceneFrame:
+    grown = [(tick + square) % 5 == 0 for square in range(6)]
+    return SceneFrame(
+        episode=0,
+        tick=tick,
+        entity=np.zeros(1, np.int32),
+        kind=np.zeros(1, np.int32),
+        position=np.zeros((1, 3), np.float32),
+        rotation=np.array([[1, 0, 0, 0]], np.float32),
+        values=np.zeros((1, 1), np.float32),
+        numbers=np.zeros(0, np.float32),
+        cells=np.array(cells or [0, 1, 1, 0, 1, 1, *grown], np.uint8),
+    )
+
+
+def test_maps_come_back_as_they_were(tmp_path: Path) -> None:
+    frames = [island(tick) for tick in range(150)]
+    with Recording(tmp_path / "x", ISLAND) as recording:
+        for frame in frames:
+            recording.add(frame)
+    with Replay(tmp_path / "x") as replay:
+        assert replay.description == ISLAND
+        assert all(same(a, b) for a, b in zip(replay, frames, strict=True))
+        assert same(replay.at(100), frames[100])
+
+
+def test_maps_that_do_not_fit_are_refused() -> None:
+    with pytest.raises(ValueError, match="plants has a tile that is not described"):
+        island(0, cells=[0] * 11 + [2]).check(ISLAND)
+    with pytest.raises(ValueError, match="expected uint8"):
+        island(0, cells=[0] * 5).check(ISLAND)
+    with pytest.raises(ValueError, match=r"uses \['x'\], without colors"):
+        dataclasses.replace(ISLAND, kinds=(Kind("person", pictures=(("x",),)),))
+    with pytest.raises(ValueError, match="rows of different lengths"):
+        dataclasses.replace(ISLAND, kinds=(Kind("person", pictures=(("s", "ss"),)),))
+    with pytest.raises(ValueError, match="seen from above"):
+        dataclasses.replace(ISLAND, seen_from="side")
+    with pytest.raises(ValueError, match="which is not one of its values"):
+        Kind("person", side="land")

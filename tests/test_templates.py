@@ -11,7 +11,7 @@ from duel_by_hand import Fight, Fighter
 
 from worldlearner.core import EMPTY, blame, find, forget, make, seeds
 from worldlearner.kit import templates
-from worldlearner.kit.ticks import Dice
+from worldlearner.kit.ticks import Dice, TickWorld
 from worldlearner.learn import PPOConfig, aimless, make_policies, play, policies_by_group
 from worldlearner.runs import launch, presets
 from worldlearner.scene import scene_of
@@ -454,3 +454,82 @@ def test_ordering_by_dice_is_a_shuffle() -> None:
     order = Dice(torch.arange(400), zero, zero).uniform(0, 1, 5).argsort(1)
     assert torch.equal(order.sort(1).values, torch.arange(5).expand(400, -1))
     assert bool(((order[:, 0, None] == torch.arange(5)).float().mean(0) > 0.12).all())
+
+
+def kingdoms(place: Path, worlds: int, **settings: Any) -> Any:
+    return world("realm", place, worlds, people=80, minutes=2.0, **settings)
+
+
+def test_the_kingdoms_keep_count_of_everything(tmp_path: Path) -> None:
+    env, random = kingdoms(tmp_path, 6), torch.Generator().manual_seed(0)
+    ready = env.reset(seeds(0, "realm", 6))["person"]
+    house, hall, born, killed, burned = 9, 10, 0, 0, 0
+    for _ in range(400):
+        s = env._state
+        alive, at, side = s.alive.clone(), s.at.clone(), s.side.clone()
+        houses, stock = int((s.thing == house).sum()), s.stock.clone()
+        allowed = ready.action_mask["do"]
+        assert bool(allowed.any(-1).all())
+        act = (torch.rand(allowed.shape, generator=random) * allowed).argmax(-1)
+        step = env.step({"person": {"do": act}})
+        ready, s, on = step.ready["person"], env._state, ~step.world_ended
+        # Nobody walks on water or into mountains, or further than one square.
+        ground = s.ground.gather(1, s.at)[s.alive]
+        assert bool(((ground >= 2) & (ground <= 8)).all())
+        stayed = alive & s.alive & ~ready.is_first & on[:, None]
+        far = (at % 96 - s.at % 96).abs() + (at // 96 - s.at // 96).abs()
+        assert int(far[stayed].max()) <= 1
+        # Land and people belong to a kingdom that exists, and nothing is ever owed.
+        assert int(s.owner.max()) <= 4 and int(s.side.min()) >= 1
+        assert bool((s.stock >= 0).all())
+        assert bool(((s.thing == hall).sum(1) <= 4).all())
+        spent = (stock - s.stock)[on]
+        if int((s.thing == house).sum()) < houses:
+            burned += 1
+        born += int((ready.is_first & on[:, None]).sum())
+        killed += int((alive & ~s.alive & on[:, None]).sum())
+        assert bool(spent.isfinite().all())
+        assert bool((side[stayed] == s.side[stayed]).float().mean() > 0.5)
+    assert born > 20 and killed > 20 and burned > 0
+
+
+def test_a_kingdom_without_a_hall_belongs_to_the_winner(tmp_path: Path) -> None:
+    env = kingdoms(tmp_path, 1, kingdoms=2)
+    env.reset(seeds(3, "realm", 1))
+    s = env._state
+    hall = int(((s.thing == 10) & (s.owner == 1))[0].nonzero()[0, 0])
+    # Everybody of the second kingdom stands on the first one's hall, and its people are far away.
+    s.at = torch.where(s.side == 2, hall, s.at)
+    s.alive = s.alive & ((s.side == 2) | (torch.arange(80) < 4))
+    away = int(((s.thing == 0) & (s.owner == 1))[0].nonzero()[0, 0])
+    s.at = torch.where(s.side == 1, away, s.at)
+    s.hall[:] = 0.05
+    first = int((s.owner == 1).sum())
+    losers = s.alive & (s.side == 1)
+    env._survey(s, 4)
+    fight = {"person": {"do": torch.where(s.side == 2, 12, 0)}}
+    step = env.step(fight)
+    out = step.outcome["person"]
+    assert first > 0 and bool(step.world_ended[0])  # only one kingdom is left
+    lost = list(env.spec.groups["person"].reward_terms).index("lost")
+    assert bool((out.reward_terms[..., lost][losers] == -2).all())
+
+
+def test_wood_that_two_people_counted_on_is_spent_once(tmp_path: Path) -> None:
+    env = kingdoms(tmp_path, 1, kingdoms=1)
+    env.reset(seeds(0, "realm", 1))
+    s = env._state
+    s.stock[:] = torch.tensor([20.0, 9.0, 3.0])  # exactly one house
+    site = (env._sites(s) & env._soil(s) & (s.thing == 0) & (s.owner == 1))[0].nonzero()[:, 0]
+    s.alive = torch.arange(80)[None] < 2
+    s.at = torch.where(torch.arange(80)[None] == 0, site[0], site[-1])
+    do = torch.zeros(1, 80, dtype=torch.int64)
+    do[0, 0], do[0, 1] = 10, 11  # one builds and one plows
+    step = env.step({"person": {"do": do}})
+    assert float(env._state.stock.min()) >= 0
+    assert bool(step.outcome["person"].reward.isfinite().all())
+
+
+def test_a_world_cannot_take_the_names_that_the_kit_uses() -> None:
+    with pytest.raises(TypeError, match="_count: TickWorld uses this name itself"):
+        type("Mine", (TickWorld,), {"_count": None})

@@ -10,8 +10,12 @@ description of the scene, and `about`. Every other block holds up to FRAMES_PER_
         events: [index of the frame, name, who, other, text] for each event
     then each array for all frames together: entity, kind, position, rotation, values, numbers
 
-All numbers are little-endian and 4 bytes long. A file that was cut short can be read up to the
-last whole block. Reading one never runs code from it.
+If the scene has layers, their cells follow, with one byte each. Every frame after the first one in
+the block holds only what changed: the exclusive or with the frame before it. Files with layers have
+version 2, and all others version 1.
+
+All other numbers are little-endian and 4 bytes long. A file that was cut short can be read up to
+the last whole block. Reading one never runs code from it.
 """
 
 import json
@@ -27,7 +31,7 @@ import numpy as np
 
 from .frame import SceneDescription, SceneEvent, SceneFrame
 
-VERSION = 1
+VERSION = 2
 MAGIC = b"WLREPLAY"
 FRAMES_PER_BLOCK = 64
 LARGEST_BLOCK = 2**28
@@ -55,7 +59,7 @@ class Recording:
             {"scene": description.to_json(), "about": dict(about or {})}, allow_nan=False
         )
         self._file: IO[bytes] = path.open("wb")
-        self._file.write(MAGIC + struct.pack("<I", VERSION))
+        self._file.write(MAGIC + struct.pack("<I", 2 if description.layers else 1))
         self._block(b"HEAD", head.encode(), 0, 0)
 
     def add(self, frame: SceneFrame) -> None:
@@ -84,6 +88,10 @@ class Recording:
             # Joined end to end, so `numbers` is one row after another as well.
             column = np.concatenate([getattr(f, name) for f in frames])
             body.append(column.astype(column.dtype.newbyteorder("<")).tobytes())
+        if self.description.layers:
+            cells = np.stack([f.cells for f in frames])
+            cells[1:] ^= cells[:-1].copy()
+            body.append(cells.tobytes())
         self._block(b"TICK", b"".join(body), frames[0].tick, len(frames))
 
     def _block(self, kind: bytes, body: bytes, tick: int, frames: int) -> None:
@@ -131,7 +139,7 @@ class Replay:
         if self._file.read(len(MAGIC)) != MAGIC:
             raise BadReplay(f"{name} is not a replay")
         (version,) = struct.unpack("<I", self._file.read(4))
-        if version != VERSION:
+        if not 1 <= version <= VERSION:
             raise BadReplay(f"{name} has format {version}, and this version reads {VERSION}")
         end = self._file.seek(0, 2)
         offset, head = len(MAGIC) + 4, None
@@ -216,6 +224,8 @@ class Replay:
             offset += column.nbytes
             ends = np.arange(1, rows) if name == "numbers" else np.cumsum(counts)[:-1]
             columns[name] = np.split(column, ends)
+        changes = np.frombuffer(body, np.uint8, len(counts) * scene.squares, offset)
+        cells = np.bitwise_xor.accumulate(changes.reshape(len(counts), scene.squares), 0)
         events: list[list[SceneEvent]] = [[] for _ in counts]
         for index, *event in head["events"]:
             events[index].append(SceneEvent(head["frames"][index][0], *event))
@@ -227,6 +237,7 @@ class Replay:
                 numbers=columns["numbers"][i][0],
                 events=tuple(events[i]),
                 final=bool(final),
+                cells=cells[i],
             )
             for i, (tick, _, final) in enumerate(head["frames"])
         ]

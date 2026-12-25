@@ -17,6 +17,7 @@ Start from the template that is most like your idea:
     minichess   players who take turns, and moves that are not always legal
     crates      a puzzle on a board, with thousands of levels
     village     many agents who work, trade, are born and die
+    realm       a map of squares in pixels, with hundreds of people, kingdoms and war
 
 Change one thing at a time and run wl check after each. Its message names the function to fix.
 
@@ -37,6 +38,8 @@ legal(s)           Which options of a choice are allowed now. At least one has t
 present(s)         Who is alive, if agents are born and die.
 acting(s)          Whose turn it is, if they do not all act at once.
 numbers(s, world)  Numbers for the screen, such as a score.
+layers(s, world)   For maps of squares: which tile each square is. See realm, which also has pictures
+                   made of letters, one for each pixel.
 
 
 THREE RULES

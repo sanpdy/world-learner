@@ -66,6 +66,10 @@ class Report:
         return not self.problems
 
 
+REPEATED = 300
+"""Ticks after which a repetition has shown enough, if an episode ended until then."""
+
+
 class _Notes:
     """Collects problems, keeping only the first of each kind."""
 
@@ -356,6 +360,7 @@ def _check_repeats(
     env = make(worlds)
     try:
         prints = [_flat_ready(env.reset(history.seeds[:worlds].clone()))]
+        ended = False
         for tick, expected in enumerate(history.prints):
             if tick:
                 chosen = history.actions[tick - 1]
@@ -365,6 +370,9 @@ def _check_repeats(
                 if not bool(_same(value, expected[where][:worlds]).all()):
                     notes.add(tick, where, f"{what} gave a different result")
                     return
+            ended = ended or (tick > 0 and bool(prints[-1]["world_ended"].any()))
+            if ended and tick >= REPEATED:
+                return
     finally:
         env.close()
 

@@ -195,6 +195,7 @@ def _new(arguments: argparse.Namespace) -> int:
 def _check(arguments: argparse.Namespace) -> int:
     from worldlearner.runs import preview
 
+    _use_few_threads()
     settings = preview.saved_settings(arguments.world, Path.cwd())
     report = preview.check(arguments.world, Path.cwd(), settings)
     for problem in report.problems:

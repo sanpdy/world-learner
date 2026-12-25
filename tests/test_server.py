@@ -98,6 +98,11 @@ def test_a_run_is_trained_evaluated_and_forked(tmp_path: Path) -> None:
     with Replay(tmp_path / "x") as replay:
         assert replay.about["run"] == run
 
+    # Nothing is live any more, and asking for a piece that has just gone is no mistake.
+    assert api.post(f"/api/runs/{run}/live", json={"after": -1}).json() == {"pieces": []}
+    late = api.get(f"/api/runs/{run}/live/000000-000000000000-000000.wlreplay")
+    assert (late.status_code, late.content) == (200, b"")
+
     body = {"step": 512, "episodes": 4, "seed": 0, "record": 1}
     job = api.post(f"/api/runs/{run}/evaluate", json=body).json()
     assert job["command"].startswith(f"wl evaluate {run} --checkpoint=512")

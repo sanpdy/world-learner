@@ -3,16 +3,29 @@
 export type Shape = [form: "box" | "sphere" | "capsule" | "cylinder", size: number[], position: number[]];
 export type Value = [name: string, low: number, high: number];
 
+/** Rows of letters. See `SceneDescription.colors`. */
+export type Picture = string[];
+export type Tile = [name: string, color: string, height: number, pictures: Picture[]];
+export interface Layer {
+  name: string;
+  columns: number;
+  rows: number;
+  tiles: Tile[];
+  look: "ground" | "things" | "areas";
+}
+
 export interface Scene {
   dimensions: 2 | 3;
   seconds_per_tick: number;
   low: [number, number, number];
   high: [number, number, number];
-  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null }[];
+  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null; pictures?: Picture[]; side?: string }[];
   numbers: Value[];
   seen_from?: "side" | "above";
   /** The kind to keep in sight. */
   follow?: string;
+  layers?: Layer[];
+  colors?: Record<string, string>;
 }
 
 export interface SceneEvent {
@@ -32,6 +45,8 @@ export interface Frame {
   rotation: Float32Array;
   values: Float32Array;
   numbers: Float32Array;
+  /** The tile of each square, layer after layer. The same array as before if nothing changed. */
+  cells: Uint8Array;
 }
 
 export interface Replay {
@@ -42,7 +57,7 @@ export interface Replay {
   width: number;
 }
 
-const VERSION = 1;
+const VERSION = 2;
 
 async function unpack(packed: ArrayBuffer): Promise<ArrayBuffer> {
   const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
@@ -54,7 +69,7 @@ export async function readReplay(file: ArrayBuffer): Promise<Replay> {
   const text = new TextDecoder();
   if (text.decode(file.slice(0, 8)) !== "WLREPLAY") throw new Error("this file is not a replay");
   const version = view.getUint32(8, true);
-  if (version !== VERSION) throw new Error(`this replay has format ${version}, and the Studio reads ${VERSION}`);
+  if (version < 1 || version > VERSION) throw new Error(`this replay has format ${version}, and the Studio reads ${VERSION}`);
 
   let scene: Scene | undefined;
   let width = 0;
@@ -94,9 +109,14 @@ function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[
   const rotation = floats(total * 4);
   const values = floats(total * width);
   const numbers = floats(head.frames.length * scene.numbers.length);
+  const squares = (scene.layers ?? []).reduce((sum, layer) => sum + layer.columns * layer.rows, 0);
+  let cells = new Uint8Array(squares);
   let from = 0;
   head.frames.forEach(([tick, count, final], i) => {
     const to = from + count;
+    const change = new Uint8Array(body, at + i * squares, squares);
+    if (i === 0) cells = change;
+    else if (change.some((bits) => bits !== 0)) cells = cells.map((was, k) => was ^ change[k]!);
     frames.push({
       tick,
       final: final === 1,
@@ -106,6 +126,7 @@ function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[
       rotation: rotation.subarray(from * 4, to * 4),
       values: values.subarray(from * width, to * width),
       numbers: numbers.subarray(i * scene.numbers.length, (i + 1) * scene.numbers.length),
+      cells,
     });
     from = to;
   });

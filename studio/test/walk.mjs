@@ -26,7 +26,7 @@ const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] })
 const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
 const problems = [];
 page.on("pageerror", (error) => problems.push(error.message));
-page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+page.on("console", (message) => message.type() === "error" && problems.push(`${message.text()} ${message.location().url}`));
 const began = Date.now();
 const say = (text) => console.log(`${((Date.now() - began) / 1000).toFixed(1).padStart(5)} s  ${text}`);
 const picture = async (name) => pictures && (await page.screenshot({ path: join(pictures, `${name}.png`) }));
@@ -138,13 +138,14 @@ try {
   await page.locator("header").click({ position: { x: 400, y: 10 } });
   await page.evaluate("document.activeElement.blur()");
 
-  for (const template of ["crates", "duel", "minichess", "sumo", "village", "walker"]) {
+  for (const template of ["crates", "duel", "minichess", "realm", "sumo", "village", "walker"]) {
     await page.keyboard.press("w");
     await page.getByPlaceholder("my_world").fill(`my_${template}`);
     await page.getByLabel("start from").selectOption(template);
     await button("Make it").click();
     await page.getByText(new RegExp(`my_${template} as it is now, played (at random|by its own)`)).waitFor({ timeout: 60_000 });
-    await page.getByText(/No problems found/).waitFor({ timeout: 60_000 });
+    // The largest world takes the longest.
+    await page.getByText(/No problems found/).waitFor({ timeout: 300_000 });
     await page.waitForTimeout(500);
     await picture(`12-${template}`);
     await page.evaluate("document.activeElement.blur()");
@@ -197,6 +198,8 @@ try {
 } catch (error) {
   await picture("failed");
   console.error(error, problems);
+  // So that it can be read on GitHub without opening the log.
+  if (process.env.GITHUB_ACTIONS) console.log(`::error::${String(error).replace(/\s+/g, " ").slice(0, 600)}`);
   process.exitCode = 1;
 } finally {
   await browser.close();

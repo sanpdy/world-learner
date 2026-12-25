@@ -187,8 +187,12 @@ def make_app(
         return {"pieces": live.ask(run.folder, _need(given, "after", int))}
 
     def live_piece(request: Request) -> Any:
-        path = live.piece(run_of(request).folder, request.path_params["name"])
-        return Response(path.read_bytes(), media_type="application/octet-stream")
+        """A piece, or nothing if it is gone: they do not outlive the training."""
+        try:
+            found = live.piece(run_of(request).folder, request.path_params["name"]).read_bytes()
+        except (LookupError, FileNotFoundError):
+            found = b""
+        return Response(found, media_type="application/octet-stream")
 
     def stop(request: Request, _: Mapping[str, Any]) -> Any:
         run_of(request).ask_to_stop()

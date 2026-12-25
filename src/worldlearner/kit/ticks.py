@@ -96,6 +96,13 @@ def best_device(wanted: str, worlds: int) -> str:
     return "cuda" if worlds >= 512 and torch.cuda.is_available() else "cpu"
 
 
+_TAKEN = {
+    *("_scripted", "_limit", "_scene", "_ticks", "_episode", "_seeds"),
+    *("_state", "_shapes", "_who", "_count"),
+}
+"""What a TickWorld keeps for itself, and what a world therefore cannot call its own."""
+
+
 class TickWorld[S](ABC):
     """Fill in `start`, `tick`, `see` and `draw`.
 
@@ -126,6 +133,12 @@ class TickWorld[S](ABC):
         )
         self._limit = max_ticks
         self._scene = _Scene(scene, groups)
+
+    def __init_subclass__(cls) -> None:
+        super().__init_subclass__()
+        mine = {name for name in vars(cls) if name.startswith("_") and not name.startswith("__")}
+        if taken := mine & (set(vars(TickWorld)) | _TAKEN):
+            raise TypeError(f"{', '.join(sorted(taken))}: TickWorld uses this name itself")
 
     @property
     def ticks(self) -> Tensor:
@@ -170,6 +183,10 @@ class TickWorld[S](ABC):
 
     def numbers(self, s: S, world: int) -> Sequence[float]:
         """The scene's `numbers`, such as the score."""
+        return ()
+
+    def layers(self, s: S, world: int) -> Sequence[Tensor]:
+        """For scenes with layers: which tile each square is, `[rows, columns]` for each layer."""
         return ()
 
     # From here on, what the contract in worldlearner.core asks for.
@@ -386,6 +403,7 @@ class TickWorld[S](ABC):
                     k: [n if n != EMPTY else o for n, o in zip(now[k], was[k], strict=True)]
                     for k in now
                 },
+                self.layers(self._state, world),
             )
 
 
@@ -408,6 +426,16 @@ class _Scene:
     def clear(self) -> None:
         self._frames = []
 
+    def _cells(self, layers: Sequence[Tensor]) -> np.ndarray[Any, np.dtype[np.uint8]]:
+        given = [tuple(layer.shape) for layer in layers]
+        expected = [(layer.rows, layer.columns) for layer in self.description.layers]
+        if given != expected:
+            raise ValueError(f"layers() has the shapes {given}, expected {expected}")
+        if not layers:
+            return np.zeros(0, np.uint8)
+        together = torch.cat([layer.flatten().to(torch.uint8) for layer in layers])
+        return together.cpu().numpy()
+
     def _entity(self, kind: str, number: int) -> int:
         return number * len(self._kinds) + self._kinds[kind]
 
@@ -422,6 +450,7 @@ class _Scene:
         final: bool,
         here: Mapping[str, Sequence[int]],
         known: Mapping[str, Sequence[int]],
+        layers: Sequence[Tensor] = (),
     ) -> None:
         """`here` holds the agents in their slots, and `known` also those who died in this tick."""
         if unknown := {b.kind for b in bodies} - set(self._kinds):
@@ -464,6 +493,7 @@ class _Scene:
             numbers=np.array(numbers, np.float32),
             events=tuple(events),
             final=final,
+            cells=self._cells(layers),
         )
         frame.check(self.description)
         self._frames.append((world, frame))

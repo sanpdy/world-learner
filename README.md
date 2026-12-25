@@ -10,7 +10,7 @@ WorldLearner is a reinforcement learning framework in Python with its own deskto
 
 ## What it does
 
-- **Make your own worlds.** Start from a small one that already trains: a jumping game, a walking robot, a fight, robot sumo, mini chess, a puzzle or a village. Edit its rules, and the Studio plays it again each time you save.
+- **Make your own worlds.** Start from a small one that already trains: a jumping game, a walking robot, a fight, robot sumo, mini chess, a puzzle, a village or a map full of kingdoms. Edit its rules, and the Studio plays it again each time you save.
 - **Watch learning happen.** Every checkpoint comes with a recorded episode you can play, pause and step through.
 - **Branch and compare.** Fork any checkpoint with new settings and see both learning curves side by side.
 - **Measure fairly.** Evaluations use starting positions that were never used in training, the same ones for every checkpoint.
@@ -57,6 +57,7 @@ There are seven worlds to start from. Choose one in the Studio, or with `wl new 
 | `minichess` | Turn by turn: chess on a small board, learned by playing against itself |
 | `crates` | A puzzle: push every crate onto a mark, in thousands of different levels |
 | `village` | A society: farmers and woodcutters trade to survive, have children and grow old |
+| `realm` | A living map in pixels: hundreds of people farm, build, claim land and go to war as kingdoms |
 
 On a strong NVIDIA GPU (measured on an RTX 5090), each trains in under four minutes. Without a GPU, the runner takes about a minute and the village about five on a fast processor, but the others can take an hour or more. You can watch, stop and continue at any time.
 

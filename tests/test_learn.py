@@ -376,3 +376,20 @@ def test_bad_settings_are_named(values: object, complaint: str) -> None:
 def test_only_marked_environments_can_be_named(name: str) -> None:
     with pytest.raises(LookupError):
         make(name, 1, {})
+
+
+def test_a_reward_that_is_no_number_stops_the_training() -> None:
+    env = Ledge(4)
+    step = env.step
+
+    def broken(actions: Mapping[str, Tensors]) -> Step:
+        done = step(actions)
+        out = done.outcome["walker"]
+        terms = out.reward_terms.clone()
+        terms[0, 0, 0] = float("nan")
+        return done._replace(outcome={"walker": out._replace(reward_terms=terms)})
+
+    env.step = broken  # pyright: ignore[reportAttributeAccessIssue]
+    learner = PPO(env, PPOConfig(ticks=8, hidden=(8,)), steps=1000, seed=0)
+    with pytest.raises(ValueError, match="walker: a reward was not a finite number"):
+        learner.advance()
