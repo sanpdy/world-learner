@@ -44,8 +44,11 @@ try {
   await page.getByLabel("checkpoint every").fill("10000");
   await picture("1-build");
   await button("Start Run").click();
-  await page.getByText(/Checkpoint .*, sample episode/).waitFor({ timeout: 60_000 });
-  say("the first Checkpoint can be watched");
+  await page.getByText(/Live: one of the 8 worlds it learns in/).waitFor({ timeout: 60_000 });
+  const step = async () => Number((await page.locator(".at", { hasText: "Step" }).textContent()).replace(/\D/g, ""));
+  const early = await step();
+  await page.waitForFunction((early) => Number(document.querySelector(".at").textContent.replace(/\D/g, "")) > early, early);
+  say("it can be watched while it learns");
   await page.waitForFunction(() => document.querySelectorAll(".track s").length > 3, null, { timeout: 60_000 });
   await picture("2-train");
   await page.locator("footer", { hasText: "finished at step" }).waitFor({ timeout: 90_000 });

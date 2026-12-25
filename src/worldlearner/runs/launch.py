@@ -34,6 +34,7 @@ from worldlearner.scene import Recording, SceneSource, scene_of
 
 from . import files
 from .checkpoints import Checkpoint, Damaged
+from .live import Live
 from .record import Run, Status, create
 
 SAMPLE = "sample"
@@ -191,6 +192,7 @@ def train(
         place = training.environment
         env = make(place.name, place.worlds, place.settings, run.code)
         writer.world(described(env.spec))
+        live = Live(run.folder, scene_of(env))
         try:
             learner = PPO(
                 env,
@@ -201,6 +203,7 @@ def train(
                 device=training.device,
                 attempt=writer.attempt,
                 opponents=training.opponents,
+                after_step=live.after_step,
             )
             if writer.start:
                 learner.restore(*writer.start.load())
@@ -216,6 +219,7 @@ def train(
                     writer.end(Status.STOPPED)
                     return Status.STOPPED
                 before, began = learner.step, time.perf_counter()
+                live.before_update(learner.step)
                 values = learner.advance()
                 if learner.step == before:
                     raise RuntimeError(f"no agent acted during {training.ppo.ticks} ticks")
@@ -232,6 +236,7 @@ def train(
                     sampler.record(learner.step, learner.policies)
                     saved = learner.step
         finally:
+            live.close()
             env.close()
     return Status.FINISHED
 

@@ -134,3 +134,67 @@ export function usePreview(world: string | null, settings: Config): Preview | nu
   }, [world, wanted]);
   return state?.world === world ? state.preview : null;
 }
+
+export interface Live {
+  replay: Replay;
+  /** How much was learned when this happened. */
+  step: number;
+  world: number;
+  /** How fast to play it, so that the next one is there when it ends. A training that is slower than
+   * its world would be in reality is shown as slow as it is. */
+  pace: number;
+}
+
+/** What one of the worlds that a Run learns in is doing, piece after piece. `next` goes to the next
+ * piece, or as soon as there is one. */
+export function useLive(run: string | null): { live: Live | null; next: () => void } {
+  const [state, setState] = useState<Live | null>(null);
+  const waiting = useRef<Live[]>([]);
+  const idle = useRef(true);
+  /** Seconds in the world for each second of training. */
+  const rate = useRef(0.6);
+  const next = useCallback(() => {
+    const live = waiting.current.shift();
+    idle.current = !live;
+    if (live) setState({ ...live, pace: waiting.current.length ? 1 : Math.max(0.25, Math.min(1, 0.9 * rate.current)) });
+  }, []);
+  useEffect(() => {
+    waiting.current = [];
+    idle.current = true;
+    rate.current = 0.6;
+    setState(null);
+    if (!run) return;
+    let came = 0;
+    let over = false;
+    let timer = 0;
+    let after = -1;
+    const turn = async () => {
+      if (!document.hidden && waiting.current.length < 4) {
+        const { pieces } = await post<{ pieces: { name: string; number: number; step: number; world: number }[] }>(`/runs/${run}/live`, { after });
+        // Those who come later do not want to see what happened before.
+        for (const piece of after < 0 ? pieces.slice(-1) : pieces) {
+          const replay = await readReplay(await bytes(`/runs/${run}/live/${piece.name}`));
+          if (over) return;
+          after = piece.number;
+          const seconds = (replay.frames.at(-1)!.tick - replay.frames[0]!.tick) * replay.scene.seconds_per_tick;
+          const now = performance.now() / 1000;
+          if (came) rate.current += 0.3 * (Math.min(2, seconds / Math.max(0.05, now - came)) - rate.current);
+          came = now;
+          waiting.current.push({ replay, step: piece.step, world: piece.world, pace: 1 });
+          if (idle.current) next();
+        }
+      }
+    };
+    const loop = async () => {
+      // It can end at any time, and then there is nothing left to ask for.
+      await turn().catch(() => {});
+      if (!over) timer = window.setTimeout(loop, 250);
+    };
+    void loop();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [run, next]);
+  return { live: run ? state : null, next };
+}

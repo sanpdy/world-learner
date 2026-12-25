@@ -27,7 +27,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
 from worldlearner.kit import templates
-from worldlearner.runs import Run, Status, presets
+from worldlearner.runs import Run, Status, live, presets
 
 from .jobs import Jobs, Refused
 from .previews import Previews
@@ -179,6 +179,17 @@ def make_app(
             raise runs.Unavailable(f"{run.id} is {status}")
         return {"id": jobs.resume(run.id)}
 
+    def live_pieces(request: Request, given: Mapping[str, Any]) -> Any:
+        """What a world in training did last. Asking keeps it coming."""
+        run = run_of(request)
+        if run.status() is not Status.RUNNING:
+            return {"pieces": []}
+        return {"pieces": live.ask(run.folder, _need(given, "after", int))}
+
+    def live_piece(request: Request) -> Any:
+        path = live.piece(run_of(request).folder, request.path_params["name"])
+        return Response(path.read_bytes(), media_type="application/octet-stream")
+
     def stop(request: Request, _: Mapping[str, Any]) -> Any:
         run_of(request).ask_to_stop()
         return {}
@@ -223,6 +234,8 @@ def make_app(
         Route(one_run, _answer(one)),
         Route(one_run + "/metrics", _answer(metrics)),
         Route(one_run + "/replays/{name}", _answer(replay)),
+        Route(one_run + "/live", _change(live_pieces), methods=["POST"]),
+        Route(one_run + "/live/{name}", _answer(live_piece)),
         Route(one_run + "/fork", _change(fork), methods=["POST"]),
         Route(one_run + "/resume", _change(resume), methods=["POST"]),
         Route(one_run + "/stop", _change(stop), methods=["POST"]),

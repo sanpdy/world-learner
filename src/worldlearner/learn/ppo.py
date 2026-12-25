@@ -1,13 +1,13 @@
 """Proximal policy optimization (Schulman et al., 2017), for one or more groups of agents."""
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 import torch
 from torch import Tensor, nn
 
-from worldlearner.core import DenseEnv, EnvSpec, seeds
+from worldlearner.core import DenseEnv, EnvSpec, Step, seeds
 
 from .collector import Collector, Experience
 from .opponents import Opponents
@@ -122,6 +122,7 @@ class PPO:
         device: torch.device | str | None = None,
         attempt: int = 0,
         opponents: Opponents | None = None,
+        after_step: Callable[[Step], None] | None = None,
     ) -> None:
         self.config, self.steps, self.step = config, steps, 0
         """`step` counts the decisions learned from, by all agents together."""
@@ -152,6 +153,7 @@ class PPO:
             seeds(seed, "worlds", env.num_worlds, attempt),
             self._random,
             opponents,
+            after_step,
         )
 
     def advance(self) -> dict[str, float]:

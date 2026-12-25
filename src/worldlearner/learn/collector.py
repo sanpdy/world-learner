@@ -1,6 +1,6 @@
 """Playing a policy in an environment and keeping what happened, on one device."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -71,7 +71,9 @@ class Collector:
         seeds: Tensor,
         random: torch.Generator,
         opponents: Opponents | None = None,
+        after_step: Callable[[Step], None] | None = None,
     ) -> None:
+        self._after_step = after_step
         self.env, self.policies, self.ticks = env, policies, ticks
         self._weights, self._random = weights, random
         self._device = random.device
@@ -127,7 +129,10 @@ class Collector:
                     sent = self.opposition.replace(self._ready, sent)
                     kept.acted[tick] &= self.opposition.learns
                 actions[name] = {part: value.to(self.env.device) for part, value in sent.items()}
-            self._keep(tick, self.env.step(actions))
+            step = self.env.step(actions)
+            if self._after_step:
+                self._after_step(step)
+            self._keep(tick, step)
         for name, ready in self._ready.items():
             self._kept[name].last_value = self.policies[name].value(ready.observation)
         return self._kept

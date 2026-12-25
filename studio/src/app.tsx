@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { firstWorld, get, post, type Config, type Detail, type Entry, type Preview, type Status, type World } from "./api";
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
-import { usePreview, useReplay, useServer, type Known } from "./data";
+import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
 import type { Frame, Replay } from "./replay";
 import { flatten, Settings, type Flat } from "./settings";
 import { Viewport } from "./viewport";
@@ -134,7 +134,11 @@ export function App() {
   const played = useRef<Record<string, string>>({});
   if (building && preview?.replay) played.current[building] = `/worlds/${building}/preview/${preview.replay}`;
   const recorded = run && file ? `/runs/${selected}/replays/${file}` : null;
-  const { replay, error: unreadable } = useReplay(building ? (played.current[building] ?? null) : recorded);
+  const { replay: kept, error: unreadable } = useReplay(building ? (played.current[building] ?? null) : recorded);
+  // While a Run learns, one of its worlds is shown, unless somebody picked something else.
+  const following = !building && run?.status === "running" && step === null && !picked;
+  const { live, next } = useLive(following ? run.id : null);
+  const replay = live?.replay ?? kept;
 
   /** Go to the Checkpoint nearest to a step. */
   const goTo = (target: number) => {
@@ -292,14 +296,19 @@ export function App() {
         <Stage
           replay={replay}
           hint={building ? "Playing the world for the first time" : hint(run, runs && listed, watched)}
-          caption={building ? playedBy(building, preview) : caption(run, watched, picked)}
-          {...{ playing, speed, loop, follow, flat, setPlaying, view, frame }}
+          caption={building ? playedBy(building, preview) : live ? liveCaption(live, run) : caption(run, watched, picked)}
+          onNext={live ? next : undefined}
+          loop={loop && !live}
+          speed={live ? live.pace * speed : speed}
+          {...{ playing, follow, flat, setPlaying, view, frame }}
         />
         {panels.right &&
           (mode === "Build" ? (
             <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={() => void start()} onNew={() => setWindow("world")} />
           ) : (
             <Inspector
+              tick={replay?.scene.seconds_per_tick}
+              steps={entry?.step}
               {...{ run, mode, watched, config, changes, setChanges, busy }}
               onFork={() => void fork()}
               onStop={() => void stop()}
@@ -318,6 +327,7 @@ export function App() {
             watched={building ? null : watched}
             none={building ? "The world as it is now" : "No Checkpoint"}
             following={step === null && !picked}
+            live={live?.step ?? null}
             playing={playing}
             speed={speed}
             onPlay={() => setPlaying(!playing)}
@@ -411,6 +421,19 @@ function caption(run: Detail | undefined, watched: number | null, picked: string
   return file ? `Checkpoint ${whole(file.step)}, evaluation episode ${file.world + 1}` : "";
 }
 
+function liveCaption(live: Live, run: Detail | undefined): string {
+  const worlds = Number((run?.config.environment as Config | undefined)?.worlds ?? 1);
+  const which = worlds > 1 ? `one of the ${whole(worlds)} worlds it learns in` : "the world it learns in";
+  return `Live: ${which}, at step ${whole(live.step)}`;
+}
+
+/** How long all agents together have practised. */
+function practice(steps: number, tick: number): string {
+  const seconds = steps * tick;
+  const [size, unit] = ([[86400 * 365, "years"], [86400, "days"], [3600, "hours"], [60, "minutes"]] as const).find(([size]) => seconds >= 2 * size) ?? [1, "seconds"];
+  return `${(seconds / size).toFixed(seconds / size < 10 ? 1 : 0)} ${unit}`;
+}
+
 function RunList(props: {
   runs: Entry[] | null;
   /** Whose Runs these are, or "" for those of all worlds. */
@@ -490,6 +513,8 @@ function Stage(props: {
   loop: boolean;
   follow: boolean;
   flat: boolean;
+  /** What to do at the end, instead of stopping there. */
+  onNext?: () => void;
   setPlaying: (playing: boolean) => void;
   view: React.RefObject<Viewport | null>;
   frame: React.RefObject<Frame | null>;
@@ -501,12 +526,16 @@ function Stage(props: {
   const { replay, view, frame, setPlaying } = props;
   const now = useRef(replay);
   now.current = replay;
+  const playingNow = useRef(props.playing);
+  playingNow.current = props.playing;
+  const onNext = useRef(props.onNext);
+  onNext.current = props.onNext;
 
   useEffect(() => {
     const viewport = new Viewport(canvas.current!);
     let written = 0;
     view.current = viewport;
-    viewport.onEnd = () => setPlaying(false);
+    viewport.onEnd = () => (onNext.current ? onNext.current() : setPlaying(false));
     viewport.onDraw = (shown, cost) => {
       frame.current = shown;
       if (seek.current && shown) seek.current.value = String(shown.tick);
@@ -526,7 +555,10 @@ function Stage(props: {
       view.current = null;
     };
   }, [view, frame, setPlaying]);
-  useEffect(() => view.current?.show(replay), [replay, view]);
+  useEffect(() => {
+    view.current?.show(replay);
+    if (playingNow.current) view.current?.play(true); // it had come to its end
+  }, [replay, view]);
   useEffect(() => view.current?.play(props.playing), [props.playing, view]);
   useEffect(() => {
     if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow });
@@ -595,6 +627,8 @@ function Timeline(props: {
   /** What to say when nothing is watched. */
   none: string;
   following: boolean;
+  /** The step of what is shown, if it is from the training itself and not from a Checkpoint. */
+  live: number | null;
   playing: boolean;
   speed: number;
   onPlay: () => void;
@@ -613,7 +647,7 @@ function Timeline(props: {
         {props.speed}×
       </button>
       <div className="track">
-        {run?.checkpoints.map((s) => <s key={s} data-on={s === watched} style={{ left: `${(s / end) * 100}%` }} />)}
+        {run?.checkpoints.map((s) => <s key={s} data-on={s === watched && props.live === null} style={{ left: `${(s / end) * 100}%` }} />)}
         <input
           type="range"
           aria-label="Training step to watch"
@@ -622,7 +656,7 @@ function Timeline(props: {
           min={0}
           max={end}
           step={1}
-          value={watched ?? 0}
+          value={props.live ?? watched ?? 0}
           onChange={(e) => props.onStep(Number(e.target.value))}
           onKeyDown={(e) => {
             const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
@@ -633,10 +667,10 @@ function Timeline(props: {
           }}
         />
       </div>
-      <span className="at">{watched === null ? props.none : `Checkpoint ${whole(watched)}`}</span>
+      <span className="at">{props.live !== null ? `Step ${whole(props.live)}` : watched === null ? props.none : `Checkpoint ${whole(watched)}`}</span>
       {run?.status === "running" && (
-        <button aria-pressed={props.following} onClick={props.onFollow}>
-          Follow newest
+        <button aria-pressed={props.following} title="Watch one of the worlds that it learns in right now" onClick={props.onFollow}>
+          Live
         </button>
       )}
     </div>
@@ -1027,6 +1061,10 @@ function Build(props: {
 }
 
 function Inspector(props: {
+  /** Seconds of simulated time in a tick. */
+  tick?: number;
+  /** How many decisions were learned from. */
+  steps?: number;
   run: Detail | undefined;
   mode: Mode;
   watched: number | null;
@@ -1130,6 +1168,7 @@ function Inspector(props: {
           ...(run.code === "changed" ? [["rules", "edited since. A Fork learns the new ones"]] : []),
           ["seed", String(run.seed)],
           ["started", new Date(run.created).toLocaleString()],
+          ...(props.tick && props.steps ? [["practice", `${practice(props.steps, props.tick)}, all agents together`]] : []),
           ...(run.parent ? [["forked from", `step ${whole(run.parent.step)}`]] : []),
         ].map(([name, value]) => (
           <div className="kv" key={name}>

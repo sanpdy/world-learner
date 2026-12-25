@@ -79,6 +79,8 @@ export class Viewport {
   private readonly watcher: ResizeObserver;
   private parts: Part[] = [];
   private replay: Replay | null = null;
+  /** How many bodies of a kind can be drawn at most. */
+  private room = -1;
   private flat = false;
   private marks: { time: number; at: T.Vector3 }[] = [];
   private readonly rings = Array.from({ length: 6 }, () => {
@@ -122,8 +124,15 @@ export class Viewport {
   /** Show another replay. The camera stays where it is if the scene is the same kind of place. */
   show(replay: Replay | null) {
     const same = JSON.stringify(replay?.scene) === JSON.stringify(this.replay?.scene);
+    const room = Math.max(0, ...(replay?.frames.map((frame) => frame.entity.length) ?? []));
     this.replay = replay;
     this.time = 0;
+    if (replay && same && room <= this.room) {
+      this.marks = marksOf(replay); // the bodies can stay
+      this.wake();
+      return;
+    }
+    this.room = room;
     for (const { mesh } of this.parts) {
       this.stage.remove(mesh);
       mesh.geometry.dispose();
@@ -133,7 +142,6 @@ export class Viewport {
     this.parts = [];
     this.marks = replay ? marksOf(replay) : [];
     if (replay) {
-      const room = Math.max(...replay.frames.map((frame) => frame.entity.length));
       replay.scene.kinds.forEach((kind, index) => {
         const shades = Object.values(COLORS);
         const color = COLORS[kind.color ?? ""] ?? shades[index % shades.length];
@@ -162,6 +170,7 @@ export class Viewport {
     this.floor.visible = !flat;
     const { replay, time } = this;
     this.replay = null;
+    this.room = -1;
     this.show(replay);
     this.time = time;
     this.wake();
