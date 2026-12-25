@@ -115,7 +115,7 @@ class Collector:
     def collect(self) -> dict[str, Experience]:
         """Play on from where the last call stopped. The next call reuses the memory."""
         for tick in range(self.ticks):
-            actions: dict[str, Tensors] = {}
+            sent: dict[str, dict[str, Tensor]] = {}
             for name, ready in self._ready.items():
                 policy, kept = self.policies[name], self._kept[name]
                 choice = policy.act(ready.observation, ready.action_mask, self._random)
@@ -124,11 +124,15 @@ class Collector:
                 _put(kept.action, tick, choice.action, self.ticks)
                 kept.log_prob[tick], kept.value[tick] = choice.log_prob, choice.value
                 kept.acted[tick] = ready.active
-                sent = policy.to_env(choice.action)
-                if self.opposition and self.opposition.group == name:
-                    sent = self.opposition.replace(self._ready, sent)
-                    kept.acted[tick] &= self.opposition.learns
-                actions[name] = {part: value.to(self.env.device) for part, value in sent.items()}
+                sent[name] = policy.to_env(choice.action)
+            if self.opposition:
+                sent = self.opposition.replace(self._ready, sent)
+                for name, learns in self.opposition.learns.items():
+                    self._kept[name].acted[tick] &= learns
+            actions = {
+                name: {part: value.to(self.env.device) for part, value in parts.items()}
+                for name, parts in sent.items()
+            }
             step = self.env.step(actions)
             if self._after_step:
                 self._after_step(step)
@@ -151,8 +155,8 @@ class Collector:
             _put(kept.successor, tick, out.successor, self.ticks)
             # Reported as the world pays it, so that changing the weights keeps it comparable.
             present = out.occupant >= 0
-            if self.opposition and self.opposition.group == name:
-                present = present & self.opposition.learns
+            if self.opposition and name in self.opposition.learns:
+                present = present & self.opposition.learns[name]
             ended = (out.terminated | out.truncated) & present
             self.tallies[name].add(out.reward.where(~failed, 0), present, ended, failed)
         self._ready = self._here(step.ready)

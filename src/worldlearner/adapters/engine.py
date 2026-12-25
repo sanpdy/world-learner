@@ -464,5 +464,6 @@ def _spec(about: Mapping[str, Any]) -> EnvSpec:
                 low, high = float(space.get("low", -1)), float(space.get("high", 1))
                 action[part] = Continuous(int(space["size"]), low, high)
         terms, rivals = tuple(given["reward_terms"]), str(given.get("rivals", ""))
-        groups[name] = GroupSpec(int(given["slots"]), seen, action, terms, rivals)
+        sides = tuple(int(side) for side in given.get("sides", ()))
+        groups[name] = GroupSpec(int(given["slots"]), seen, action, terms, rivals, sides)
     return EnvSpec(str(about["name"]), groups, max_ticks=int(about["max_ticks"]))

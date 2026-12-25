@@ -40,22 +40,26 @@ def play(
     """Play one episode in every world, and count every agent that took part.
 
     Without `random` the policies always choose the most likely action.
-    With `others`, only one agent of each group follows its policy, in every world another slot. The
-    others play the rest, and are not counted.
+    With `others`, only one side follows the policies, in every world another one. The others play
+    the rest, and are not counted. Where nobody has rivals, a side is one agent of each group.
     """
     player = learned(env, policies, random)
     if others is None:
         return watch(env, player, seeds, limit=limit, after_step=after_step)
-    who = {name: (_turns(env, group.slots) != 0).long() for name, group in env.spec.groups.items()}
-    counted = {name: value == 0 for name, value in who.items()}
+    counted = {name: _turns(env, name) for name in env.spec.groups}
+    who = {name: (~value).long() for name, value in counted.items()}
     player = seated([player, others], who)
     return watch(env, player, seeds, limit=limit, after_step=after_step, counted=counted)
 
 
-def _turns(env: DenseEnv, slots: int) -> Tensor:
-    """0 for one agent in every world, which is in the next slot in the next world."""
+def _turns(env: DenseEnv, name: str) -> Tensor:
+    """The slots of a group that are on side 0 in the first world, on side 1 in the next, ..."""
+    group = env.spec.groups[name]
     worlds = torch.arange(env.num_worlds, device=env.device)[:, None]
-    return (torch.arange(slots, device=env.device) - worlds) % slots
+    if env.spec.rivals and not group.rivals:  # they take no side, and are the same for everybody
+        return torch.ones(env.num_worlds, group.slots, dtype=torch.bool, device=env.device)
+    sides = env.spec.sides or group.slots
+    return torch.tensor(group.side, device=env.device) == worlds % sides
 
 
 @torch.no_grad()

@@ -102,7 +102,7 @@ def test_earlier_versions_play_as_they_did(place: Path) -> None:
     opposition.passed(110, 190)
     # Now both that are kept are the one that jabs.
     for name, value in opposition.saved().items():
-        opposition._kept[name.removeprefix("opponent.")][0] = value[1]  # pyright: ignore[reportPrivateUsage]
+        opposition._kept["fighter"][name.removeprefix("opponent.")][0] = value[1]  # pyright: ignore[reportPrivateUsage]
     acted = play_on.collect()["fighter"].acted
     done = torch.stack(env.done)
     assert options(done[~acted]) == {NOTHING, 1}

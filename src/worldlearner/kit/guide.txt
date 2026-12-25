@@ -51,7 +51,7 @@ THREE RULES
 
 WHAT AGENTS SEE, DO AND EARN
 
-GroupSpec(slots, observation, action, reward_terms, rivals) describes agents of one sort. Each group
+GroupSpec(slots, observation, action, reward_terms, rivals, sides) describes agents of one sort. Each group
 learns a policy of its own, which all of its slots share.
 
 - Observations: numbers from about -1 to 1, relative to the agent: "the gem is 0.3 to my right", not
@@ -72,6 +72,12 @@ If agents play against each other, set rivals to the name of the reward for winn
 for winners and below 0 for losers. Then the average return says nothing, and training, wl evaluate
 and wl rate measure them in matches instead.
 
+- Teams: sides=(0, 0, 1, 1) says that slots 0 and 1 play against 2 and 3. Pay everybody on a side the
+  same for winning. Without sides, every slot is a side of its own.
+- Teams of different agents: make a group for each kind. Sides count across groups, so with two slots
+  each and no sides, slot 0 of all groups plays against slot 1 of all groups.
+- Uneven games, such as two hiders and one seeker: sides=(0, 0) for one group and sides=(1,) for the
+  other. A match is then played from both sides.
 - "opponents" in training.json lets them meet earlier versions of themselves. Without that, they tend
   to go round in circles and forget how to beat a simple player. Try past 16, share 0.9, habits 2.
 - Give the world a few players with fixed rules (scripted=...), and let them play each other before

@@ -22,6 +22,7 @@
 ##                 "motion": {"size": 2, "low": -1, "high": 1, "meaning": "speed and turning"}},
 ##             "action": {"drive": {"options": ["ahead", "left"]}, "arm": {"size": 2}},
 ##             "reward_terms": ["found"], "rivals": ""}}}
+##     With rivals, "sides": [0, 0, 1, 1] says which side each slot is on.
 ##
 ## Every world is a world of its own, with its own physics, so they cannot touch each other.
 extends SceneTree

@@ -19,6 +19,7 @@ from worldlearner.learn import (
     PPO,
     ActorCritic,
     Opponents,
+    Played,
     Player,
     PPOConfig,
     aimless,
@@ -279,7 +280,7 @@ def _against_others(run: Run, training: Training, policies: ModuleDict) -> dict[
 
 
 def has_rivals(spec: EnvSpec) -> bool:
-    return any(group.rivals for group in spec.groups.values())
+    return bool(spec.rivals)
 
 
 def described(spec: EnvSpec) -> dict[str, Any]:
@@ -301,11 +302,13 @@ def described(spec: EnvSpec) -> dict[str, Any]:
             "action": actions,
             "reward_terms": list(group.reward_terms),
             "rivals": group.rivals,
+            "sides": list(group.side) if group.rivals else [],
         }
     return {
         "name": spec.name,
         "max_ticks": spec.max_ticks,
         "groups": groups,
+        "sides": spec.sides,
         "scripted": list(spec.scripted),
     }
 
@@ -356,7 +359,8 @@ def evaluate(
             return opponent(against, env, watching, device, random, sample=sample)
 
         random, rival = draw() if sample else None, other()
-        sides = max(group.slots for group in env.spec.groups.values()) if rival else 1
+        most = max(group.slots for group in env.spec.groups.values())
+        sides = (env.spec.sides or most) if rival else 1
         starts = seeds(seed, "evaluation worlds", math.ceil(episodes / sides))
         starts = starts.repeat_interleave(sides)[:episodes]
         if record:
@@ -449,9 +453,8 @@ def rate(
     probe = make(place.name, 1, place.settings, run.code)
     spec = probe.spec
     probe.close()
-    rivals = [name for name, group in spec.groups.items() if group.rivals]
-    if len(rivals) != 1 or spec.groups[rivals[0]].slots != 2:
-        raise ValueError(f"{spec.name} is not a game of one against one, so nobody can be rated")
+    if spec.sides != 2:
+        raise ValueError(f"{spec.name} is not a game of two sides, so nobody can be rated")
     versus: list[str | Rival] = ["random", *spec.scripted, *((run, saved[i]) for i in chosen)]
     versus += others
     pairs = [(a, b) for a in range(len(versus)) for b in range(a)]
@@ -462,16 +465,18 @@ def rate(
         random = torch.Generator(device).manual_seed(int(seeds(seed, "rating actions", 1)[0]))
         blank = policies_by_group(make_policies(spec, training.ppo).to(device))
         players = [opponent(who, env, blank, device, random) for who in versus]
-        # Every start twice, with the seats swapped.
+        # Every start twice, with the sides swapped.
         seats = [pair for a, b in pairs for _ in range(half) for pair in ((a, b), (b, a))]
-        who = {rivals[0]: torch.tensor(seats, device=env.device)}
+        # Whoever takes no side goes with the first one.
+        side = {k: g.side if g.rivals else (0,) * g.slots for k, g in spec.groups.items()}
+        who = {k: torch.tensor(seats, device=env.device)[:, list(v)] for k, v in side.items()}
         starts = seeds(seed, "rating worlds", half).repeat_interleave(2).repeat(len(pairs))
         played = watch(env, seated(players, who), starts)
     finally:
         env.close()
     won = torch.zeros(len(versus), len(versus), dtype=torch.float64)
-    for (world, slot), score in zip(played.seats[rivals[0]], played.scores[rivals[0]], strict=True):
-        won[seats[world][slot], seats[world][1 - slot]] += score
+    for (world, which), score in team_scores(spec, played).items():
+        won[seats[world][which], seats[world][1 - which]] += score
     table = [
         {
             "name": _named(who),
@@ -482,6 +487,17 @@ def rate(
         for who, rating in zip(versus, ratings(won), strict=True)
     ]
     return run.add_ratings({"games": 2 * half, "seed": seed, "players": table, "won": won.tolist()})
+
+
+def team_scores(spec: EnvSpec, played: Played) -> dict[tuple[int, int], float]:
+    """Who won, by world and side. A side has won if more of its agents did than lost: somebody who
+    was out early may not know how it ended."""
+    margin: dict[tuple[int, int], float] = {}
+    for name, group in spec.rivals.items():
+        for (world, slot), score in zip(played.seats[name], played.scores[name], strict=True):
+            place = world, group.side[slot]
+            margin[place] = margin.get(place, 0.0) + score - 0.5
+    return {place: 0.5 + (more > 0) / 2 - (more < 0) / 2 for place, more in margin.items()}
 
 
 def ratings(won: Tensor) -> list[float]:

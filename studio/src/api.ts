@@ -63,6 +63,8 @@ export interface Group {
   reward_terms: string[];
   /** The reward for winning, if they play against each other. */
   rivals?: string;
+  /** The side of each slot. Those on the same side win together. */
+  sides?: number[];
 }
 
 export interface Detail {
@@ -73,7 +75,7 @@ export interface Detail {
   status: Status;
   parent: { run: string; step: number } | null;
   config: Config;
-  world: { name: string; max_ticks: number | null; groups: Record<string, Group>; scripted?: string[] } | null;
+  world: { name: string; max_ticks: number | null; groups: Record<string, Group>; sides?: number; scripted?: string[] } | null;
   provenance: Config;
   /** Whether the world still has the rules that this Run learned. */
   code: "installed" | "same" | "changed" | "gone";

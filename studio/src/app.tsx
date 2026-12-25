@@ -686,11 +686,15 @@ function Curves({ known, watched, onStep }: { known: Known[]; watched: number | 
     const found = new Set(known.flatMap(({ metrics }) => Object.keys(metrics.series).filter((name) => name.startsWith(start))));
     return ["random", ...(known[0]!.detail.world?.scripted ?? [])].filter((who) => found.has(start + who));
   };
+  // Teams of several groups win together, and then one curve is enough.
+  const alike = (name: string, who: string) =>
+    known.every(({ metrics }) => JSON.stringify(metrics.series[name]) === JSON.stringify(metrics.series[`${groups[0]}/score_against_${who}`]));
+  const together = groups.length > 1 && groups.every((group) => opponents(group).length > 0 && opponents(group).every((who) => alike(`${group}/score_against_${who}`, who)));
   const wanted = [
-    ...groups.flatMap((group) => [
+    ...groups.flatMap((group, index) => [
       // Rivals always break even among themselves, so that curve would be flat.
       ...(opponents(group).length
-        ? opponents(group).map((who) => [`${group}/score_against_${who}`, `Won against ${who === "random" ? "random play" : `the ${who}`} (1 is always)`])
+        ? (together && index > 0 ? [] : opponents(group)).map((who) => [`${group}/score_against_${who}`, `Won against ${who === "random" ? "random play" : `the ${who}`} (1 is always)`])
         : [[`${group}/return`, "Return per episode, while exploring"]]),
       [`${group}/length`, "Episode length in ticks"],
       [`${group}/entropy`, "Entropy: how undecided it is"],
@@ -710,7 +714,7 @@ function Curves({ known, watched, onStep }: { known: Known[]; watched: number | 
           steps: metrics.steps,
           values: metrics.series[name] ?? [],
         }));
-        const prefix = groups.length > 1 && name.includes("/") ? `${name.split("/")[0]}: ` : "";
+        const prefix = groups.length > 1 && name.includes("/") && !(together && name.includes("/score_against_")) ? `${name.split("/")[0]}: ` : "";
         return <Chart key={name} title={prefix + title} lines={lines} end={end} step={watched} zero onStep={onStep} />;
       })}
     </div>
@@ -1109,7 +1113,7 @@ function Inspector(props: {
             <button className="primary" disabled={props.busy || props.evaluating || watched === null}>
               {props.evaluating ? "Evaluating" : "Evaluate this Checkpoint"}
             </button>
-            {rivals.length === 1 && rivals[0]!.slots === 2 && (
+            {(run.world?.sides ?? Math.max(0, ...rivals.map((group) => group.slots))) === 2 && (
               <button type="button" disabled={props.busy || props.evaluating || watched === null} title="Checkpoints from the whole Run play each other and everybody else" onClick={props.onRate}>
                 Rate all
               </button>
