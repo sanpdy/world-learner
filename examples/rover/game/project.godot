@@ -1,0 +1,16 @@
+; A small game of its own. Open it in Godot and drive with the arrow keys.
+config_version=5
+
+[application]
+
+config/name="Rover"
+run/main_scene="res://play.tscn"
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=720
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

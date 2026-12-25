@@ -80,6 +80,19 @@ Everything in the Studio also works from a terminal:
 
 Add `--help` to any command for its options.
 
+## Connect a Godot game
+
+Agents can also learn in a game made with [Godot](https://godotengine.org), and see it through a camera. The game does not change. One script beside it says what the agent sees, can do and earns.
+
+`examples/rover` is a complete example: a rover finds a lamp in a walled yard, and learns it in about a minute. Tested with Godot 4.8 on Windows with an NVIDIA GPU. Set the environment variable `GODOT` to the Godot program, then:
+
+```sh
+cd examples
+uv run wl train rover
+```
+
+Many copies of a game run at once, but far fewer than of a world made here: a few thousand steps per second instead of hundreds of thousands. A world of your own is the better start, unless the game already exists. The Studio shows games in 3D only.
+
 ## Where things are
 
 | Folder | Contents |
@@ -89,7 +102,8 @@ Add `--help` to any command for its options.
 | `src/worldlearner/learn` | The learning algorithm (PPO) |
 | `src/worldlearner/runs` | Runs, checkpoints and evaluations |
 | `src/worldlearner/scene` | What a world shows, and replays |
-| `src/worldlearner/adapters` | Worlds from other libraries, such as Gymnasium |
+| `src/worldlearner/adapters` | Worlds from elsewhere: Gymnasium and Godot |
+| `examples` | A Godot game with an agent in it |
 | `src/worldlearner/server` | The local server behind the Studio |
 | `studio` | The Studio's interface and Windows app |
 

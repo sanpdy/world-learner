@@ -57,7 +57,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
 "spikes/**" = ["E501"]
 
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "examples"]
 typeCheckingMode = "strict"
 reportUnknownMemberType = false  # PyTorch leaves some of its own methods untyped
 

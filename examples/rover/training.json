@@ -1,0 +1,18 @@
+{
+  "environment": {
+    "worlds": 64
+  },
+  "steps": 200000,
+  "checkpoint_every": 25000,
+  "device": "cuda",
+  "ppo": {
+    "ticks": 64,
+    "epochs": 4,
+    "batches": 8,
+    "rate": 0.0005,
+    "discount": 0.98,
+    "entropy": 0.01,
+    "hidden": [256],
+    "channels": [16, 32, 32]
+  }
+}

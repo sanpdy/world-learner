@@ -1,0 +1,278 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://yard.gd" id="yard"]
+[ext_resource type="Script" path="res://rover.gd" id="rover"]
+
+[sub_resource type="StandardMaterial3D" id="ground"]
+albedo_color = Color(0.42, 0.43, 0.45, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="wall"]
+albedo_color = Color(0.62, 0.62, 0.64, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="blue"]
+albedo_color = Color(0.2, 0.4, 0.85, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="purple"]
+albedo_color = Color(0.55, 0.3, 0.75, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="gold"]
+albedo_color = Color(0.95, 0.75, 0.2, 1)
+roughness = 0.9
+emission_enabled = true
+emission = Color(0.95, 0.7, 0.15, 1)
+emission_energy_multiplier = 0.6
+
+[sub_resource type="StandardMaterial3D" id="red"]
+albedo_color = Color(0.8, 0.1, 0.15, 1)
+roughness = 0.9
+
+[sub_resource type="StandardMaterial3D" id="dark"]
+albedo_color = Color(0.12, 0.12, 0.14, 1)
+roughness = 0.9
+
+[sub_resource type="BoxMesh" id="m_ground"]
+size = Vector3(10.4, 0.2, 10.4)
+
+[sub_resource type="BoxShape3D" id="s_ground"]
+size = Vector3(10.4, 0.2, 10.4)
+
+[sub_resource type="BoxMesh" id="m_long"]
+size = Vector3(10.4, 1.2, 0.2)
+
+[sub_resource type="BoxShape3D" id="s_long"]
+size = Vector3(10.4, 1.2, 0.2)
+
+[sub_resource type="BoxMesh" id="m_side"]
+size = Vector3(0.2, 1.2, 10)
+
+[sub_resource type="BoxShape3D" id="s_side"]
+size = Vector3(0.2, 1.2, 10)
+
+[sub_resource type="BoxMesh" id="m_body"]
+size = Vector3(0.5, 0.25, 0.7)
+
+[sub_resource type="BoxShape3D" id="s_body"]
+size = Vector3(0.5, 0.25, 0.7)
+
+[sub_resource type="CylinderMesh" id="m_pillar"]
+top_radius = 0.35
+bottom_radius = 0.35
+height = 1.6
+
+[sub_resource type="CylinderShape3D" id="s_pillar"]
+radius = 0.35
+height = 1.6
+
+[sub_resource type="CylinderMesh" id="m_post"]
+top_radius = 0.12
+bottom_radius = 0.12
+height = 0.9
+
+[sub_resource type="SphereMesh" id="m_light"]
+radius = 0.28
+height = 0.56
+
+[sub_resource type="CylinderMesh" id="m_wheel"]
+top_radius = 0.13
+bottom_radius = 0.13
+height = 0.08
+
+[sub_resource type="BoxMesh" id="m_mast"]
+size = Vector3(0.2, 0.14, 0.12)
+
+[sub_resource type="Environment" id="air"]
+background_mode = 1
+background_color = Color(0.72, 0.78, 0.86, 1)
+ambient_light_source = 2
+ambient_light_color = Color(1, 1, 1, 1)
+ambient_light_energy = 0.6
+
+[node name="Yard" type="Node3D"]
+script = ExtResource("yard")
+
+[node name="Air" type="WorldEnvironment" parent="."]
+environment = SubResource("air")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.8, -0.42, 0.42, 0, 0.71, 0.71, -0.6, -0.57, 0.57, 0, 5, 0)
+light_energy = 0.8
+
+[node name="Ground" type="StaticBody3D" parent="."]
+position = Vector3(0, -0.1, 0)
+
+[node name="GroundLook" type="MeshInstance3D" parent="Ground"]
+mesh = SubResource("m_ground")
+surface_material_override/0 = SubResource("ground")
+
+[node name="Solid" type="CollisionShape3D" parent="Ground"]
+shape = SubResource("s_ground")
+
+[node name="North" type="StaticBody3D" parent="."]
+position = Vector3(0, 0.6, -5.1)
+
+[node name="NorthLook" type="MeshInstance3D" parent="North"]
+mesh = SubResource("m_long")
+surface_material_override/0 = SubResource("wall")
+
+[node name="Solid" type="CollisionShape3D" parent="North"]
+shape = SubResource("s_long")
+
+[node name="South" type="StaticBody3D" parent="."]
+position = Vector3(0, 0.6, 5.1)
+
+[node name="SouthLook" type="MeshInstance3D" parent="South"]
+mesh = SubResource("m_long")
+surface_material_override/0 = SubResource("wall")
+
+[node name="Solid" type="CollisionShape3D" parent="South"]
+shape = SubResource("s_long")
+
+[node name="West" type="StaticBody3D" parent="."]
+position = Vector3(-5.1, 0.6, 0)
+
+[node name="WestLook" type="MeshInstance3D" parent="West"]
+mesh = SubResource("m_side")
+surface_material_override/0 = SubResource("wall")
+
+[node name="Solid" type="CollisionShape3D" parent="West"]
+shape = SubResource("s_side")
+
+[node name="East" type="StaticBody3D" parent="."]
+position = Vector3(5.1, 0.6, 0)
+
+[node name="EastLook" type="MeshInstance3D" parent="East"]
+mesh = SubResource("m_side")
+surface_material_override/0 = SubResource("wall")
+
+[node name="Solid" type="CollisionShape3D" parent="East"]
+shape = SubResource("s_side")
+
+[node name="Pillar1" type="StaticBody3D" parent="."]
+position = Vector3(-3, 0.8, 0)
+
+[node name="Pillar1Look" type="MeshInstance3D" parent="Pillar1"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("purple")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar1"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar2" type="StaticBody3D" parent="."]
+position = Vector3(-2, 0.8, 0)
+
+[node name="Pillar2Look" type="MeshInstance3D" parent="Pillar2"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("blue")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar2"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar3" type="StaticBody3D" parent="."]
+position = Vector3(-1, 0.8, 0)
+
+[node name="Pillar3Look" type="MeshInstance3D" parent="Pillar3"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("purple")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar3"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar4" type="StaticBody3D" parent="."]
+position = Vector3(0, 0.8, 0)
+
+[node name="Pillar4Look" type="MeshInstance3D" parent="Pillar4"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("blue")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar4"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar5" type="StaticBody3D" parent="."]
+position = Vector3(1, 0.8, 0)
+
+[node name="Pillar5Look" type="MeshInstance3D" parent="Pillar5"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("purple")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar5"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar6" type="StaticBody3D" parent="."]
+position = Vector3(2, 0.8, 0)
+
+[node name="Pillar6Look" type="MeshInstance3D" parent="Pillar6"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("blue")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar6"]
+shape = SubResource("s_pillar")
+
+[node name="Pillar7" type="StaticBody3D" parent="."]
+position = Vector3(3, 0.8, 0)
+
+[node name="Pillar7Look" type="MeshInstance3D" parent="Pillar7"]
+mesh = SubResource("m_pillar")
+surface_material_override/0 = SubResource("purple")
+
+[node name="Solid" type="CollisionShape3D" parent="Pillar7"]
+shape = SubResource("s_pillar")
+
+[node name="Lamp" type="Node3D" parent="."]
+position = Vector3(0, 0, -3)
+
+[node name="Post" type="MeshInstance3D" parent="Lamp"]
+position = Vector3(0, 0.45, 0)
+mesh = SubResource("m_post")
+surface_material_override/0 = SubResource("gold")
+
+[node name="Light" type="MeshInstance3D" parent="Lamp"]
+position = Vector3(0, 1.1, 0)
+mesh = SubResource("m_light")
+surface_material_override/0 = SubResource("gold")
+
+[node name="Rover" type="CharacterBody3D" parent="."]
+position = Vector3(0, 0.27, 3)
+motion_mode = 1
+script = ExtResource("rover")
+
+[node name="Body" type="MeshInstance3D" parent="Rover"]
+mesh = SubResource("m_body")
+surface_material_override/0 = SubResource("red")
+
+[node name="Solid" type="CollisionShape3D" parent="Rover"]
+shape = SubResource("s_body")
+
+[node name="Mast" type="MeshInstance3D" parent="Rover"]
+position = Vector3(0, 0.2, -0.2)
+mesh = SubResource("m_mast")
+surface_material_override/0 = SubResource("dark")
+
+[node name="Wheel1" type="MeshInstance3D" parent="Rover"]
+transform = Transform3D(0, -1, 0, 1, 0, 0, 0, 0, 1, -0.29, -0.13, -0.22)
+mesh = SubResource("m_wheel")
+surface_material_override/0 = SubResource("dark")
+
+[node name="Wheel2" type="MeshInstance3D" parent="Rover"]
+transform = Transform3D(0, -1, 0, 1, 0, 0, 0, 0, 1, 0.29, -0.13, -0.22)
+mesh = SubResource("m_wheel")
+surface_material_override/0 = SubResource("dark")
+
+[node name="Wheel3" type="MeshInstance3D" parent="Rover"]
+transform = Transform3D(0, -1, 0, 1, 0, 0, 0, 0, 1, -0.29, -0.13, 0.22)
+mesh = SubResource("m_wheel")
+surface_material_override/0 = SubResource("dark")
+
+[node name="Wheel4" type="MeshInstance3D" parent="Rover"]
+transform = Transform3D(0, -1, 0, 1, 0, 0, 0, 0, 1, 0.29, -0.13, 0.22)
+mesh = SubResource("m_wheel")
+surface_material_override/0 = SubResource("dark")
+
+[node name="Eye" type="Camera3D" parent="Rover"]
+position = Vector3(0, 0.3, -0.3)
+fov = 70.0
+near = 0.05
+far = 20.0

@@ -10,8 +10,13 @@ node_modules/
 dist/
 /src/worldlearner/server/static/
 
+# Godot's own cache
+.godot/
+*.gd.uid
+
 # Training output: never in Git
 /runs/
+/examples/runs/
 /checkpoints/
 /artifacts/
 /mlruns/
