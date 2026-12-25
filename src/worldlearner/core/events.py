@@ -20,6 +20,8 @@ class Decision:
     """Simulated time after which the world stops waiting. None if it waits for ever."""
     observation: Any
     """Named tensors, or text and other values that do not fit in one."""
+    allowed: Tensors | None = None
+    """For discrete parts, which options were legal when it was asked: `[options]`."""
 
 
 @dataclasses.dataclass(frozen=True)

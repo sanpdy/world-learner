@@ -6,6 +6,7 @@ from .opponents import Opponents
 from .players import Player, aimless, learned, scripted, seated
 from .policy import ActorCritic, Choice
 from .ppo import PPO, PPOConfig, advantages, make_policies, objective, policies_by_group
+from .slow import Pace, Thinker, converse, thinks
 
 __all__ = [
     "PPO",
@@ -15,11 +16,14 @@ __all__ = [
     "Experience",
     "Opponents",
     "PPOConfig",
+    "Pace",
     "Played",
     "Player",
     "Tally",
+    "Thinker",
     "advantages",
     "aimless",
+    "converse",
     "learned",
     "make_policies",
     "objective",
@@ -27,5 +31,6 @@ __all__ = [
     "policies_by_group",
     "scripted",
     "seated",
+    "thinks",
     "watch",
 ]

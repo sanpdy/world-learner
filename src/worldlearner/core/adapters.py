@@ -1,14 +1,14 @@
 """Other ways to use a dense environment."""
 
 from collections.abc import Mapping, Sequence
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import torch
 from torch import Tensor
 
 from .dense import DenseEnv, Ready, Step
 from .events import Decision, Events, Life, Refusal, Reply, Resolution, Result
-from .spec import EMPTY, Continuous, EnvSpec, Tensors, illegal, places
+from .spec import EMPTY, Continuous, Discrete, EnvSpec, Tensors, illegal, places
 
 
 class SingleStep(NamedTuple):
@@ -53,14 +53,22 @@ type _Seat = tuple[int, str, int]  # world, group, slot
 class DenseAsEvents:
     """Runs a dense environment in event form.
 
-    Time is counted in ticks. A tick happens once every waiting agent has given a legal action, so
-    there are no deadlines, and `advance` returns early when somebody has not answered.
+    Time is counted in ticks, and `advance` goes on by one at most. Without `patience`, a tick
+    happens once every waiting agent has given a legal action, so there are no deadlines.
+
+    With it, the world does not wait. Agents that are still thinking do nothing, which is the first
+    option of each discrete part and 0 in continuous ones, and the first option must always be
+    allowed. An answer counts from the next tick on, if it is still legal then. Whoever has not
+    answered after `patience` ticks is asked again, about what is there now.
     """
 
-    def __init__(self, env: DenseEnv) -> None:
-        self.env = env
+    def __init__(self, env: DenseEnv, patience: int | None = None) -> None:
+        if patience is not None and patience < 0:
+            raise ValueError("patience cannot be negative")
+        self.env, self.patience = env, patience
         self._ready: Mapping[str, Ready] = {}
-        self._waiting: dict[int, _Seat] = {}
+        self._waiting: dict[int, tuple[_Seat, float | None]] = {}
+        """Who was asked, and until when they can answer."""
         self._given: dict[_Seat, Tensors] = {}
         self._next_request = 0
         self._time = 0.0
@@ -77,26 +85,27 @@ class DenseAsEvents:
         return Events(0.0, decisions=self._ask_all(), born=self._born(nobody))
 
     def advance(self, replies: Sequence[Reply], until: float) -> Events:
-        asked_again: list[Decision] = []
+        again: list[_Seat] = []
         resolutions: list[Resolution] = []
         refusals: list[Refusal] = []
         for reply in replies:
-            seat = self._waiting.pop(reply.request, None)
-            if seat is None:
+            if reply.request not in self._waiting:
                 known = 0 <= reply.request < self._next_request
                 refusals.append(
-                    Refusal(reply.request, "already answered" if known else "no such request")
+                    Refusal(reply.request, "already ended" if known else "no such request")
                 )
                 continue
+            seat, _ = self._waiting.pop(reply.request)
             problem = self._problem_with(seat, reply.action)
             if problem is None:
                 self._given[seat] = reply.action
                 resolutions.append(Resolution(reply.request, "applied", self._time))
             else:
                 resolutions.append(Resolution(reply.request, "rejected", self._time, problem))
-                asked_again.append(self._ask(seat))
-        if self._waiting or self._time + 1 > until:
-            return Events(self._time, asked_again, resolutions, refusals)
+                again.append(seat)
+        blocked = self.patience is None and bool(self._waiting or again)
+        if blocked or self._time + 1 > until:
+            return Events(self._time, [self._ask(seat) for seat in again], resolutions, refusals)
 
         step = self.env.step(self._joint_action())
         self._time += 1
@@ -104,9 +113,16 @@ class DenseAsEvents:
         results, exited = self._results(step)
         self._ready = _kept(step.ready)
         self._given = {}
+        resolutions += self._give_up(before)
         born = self._born(before)
         return Events(
-            self._time, self._ask_all(), resolutions, refusals, results, born=born, exited=exited
+            self._time,
+            self._ask_all(),
+            resolutions,
+            refusals,
+            results,
+            born=born,
+            exited=exited,
         )
 
     def close(self) -> None:
@@ -117,17 +133,39 @@ class DenseAsEvents:
         ready = self._ready[group]
         request = self._next_request
         self._next_request += 1
-        self._waiting[request] = seat
+        deadline = None if self.patience is None else self._time + self.patience
+        self._waiting[request] = seat, deadline
+        masks = ready.action_mask
+        allowed = None if masks is None else {k: v[world, slot] for k, v in masks.items()}
         observation = {name: value[world, slot] for name, value in ready.observation.items()}
         occupant = int(ready.occupant[world, slot])
-        return Decision(request, world, group, occupant, self._time, None, observation)
+        return Decision(request, world, group, occupant, self._time, deadline, observation, allowed)
 
     def _ask_all(self) -> list[Decision]:
+        asked = {seat for seat, _ in self._waiting.values()}
         return [
             self._ask((world, group, slot))
             for group, ready in self._ready.items()
             for world, slot in places(ready.active)
+            if (world, group, slot) not in asked
         ]
+
+    def _give_up(self, before: Mapping[str, Tensor]) -> list[Resolution]:
+        """End the requests that nobody can answer any more. `before` says who was where."""
+        ended: list[Resolution] = []
+        for request, ((world, group, slot), deadline) in list(self._waiting.items()):
+            now, at = self._ready[group], (world, slot)
+            if now.occupant[at] != before[group][at]:
+                reason = "the agent left"
+            elif not now.active[at]:
+                reason = "it is not this agent's turn any more"
+            elif deadline is not None and self._time > deadline:
+                reason = "no answer in time"
+            else:
+                continue
+            del self._waiting[request]
+            ended.append(Resolution(request, "cancelled", self._time, reason))
+        return ended
 
     def _problem_with(self, seat: _Seat, action: Tensors) -> str | None:
         world, group, slot = seat
@@ -141,6 +179,7 @@ class DenseAsEvents:
         return None
 
     def _joint_action(self) -> dict[str, dict[str, Tensor]]:
+        """What everybody does now. Those who have not answered do nothing."""
         joint: dict[str, dict[str, Tensor]] = {}
         for group, spec in self.spec.groups.items():
             shape = self._ready[group].occupant.shape
@@ -150,6 +189,14 @@ class DenseAsEvents:
                 else torch.zeros(shape, dtype=torch.int64, device=self.env.device)
                 for name, space in spec.action.items()
             }
+            masks = self._ready[group].action_mask or {}
+            for name, mask in masks.items():
+                if self.patience is not None and not mask[self._ready[group].active][:, 0].all():
+                    first = cast("Discrete", spec.action[name]).options[0]
+                    raise ValueError(
+                        f"{group}: {name} is {first!r} while an agent is thinking, so it must "
+                        "always be allowed"
+                    )
         for (world, group, slot), action in self._given.items():
             for name, value in action.items():
                 joint[group][name][world, slot] = value
