@@ -611,6 +611,10 @@ function Curves({ known, watched, onStep }: { known: Known[]; watched: number | 
       [`${group}/length`, "Episode length in ticks"],
       [`${group}/entropy`, "Entropy: how undecided it is"],
     ]),
+    // Only if there were any, but then before the speed, because nothing is learned from them.
+    ...(known.some(({ metrics }) => metrics.series.failed_worlds?.some((count) => (count ?? 0) > 0))
+      ? [["failed_worlds", "⚠ Simulations that broke down, per update"]]
+      : []),
     ["steps_per_second", "Steps per second"],
   ] as [string, string][];
   return (

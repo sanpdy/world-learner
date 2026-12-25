@@ -404,10 +404,12 @@ def _work(run: "Run", about: str = "") -> int:
     printed = time.monotonic()
     steps = run.config["steps"]
 
+    broken = 0
     latest: dict[str, str] = {}  # long episodes do not end in every update
 
     def report(step: int, values: Mapping[str, float]) -> None:
-        nonlocal printed
+        nonlocal printed, broken
+        broken += int(values["failed_worlds"])
         ends = "/return", "_random"
         latest.update({k: f"{k} {v:.1f}" for k, v in values.items() if k.endswith(ends)})
         if time.monotonic() - printed >= 1:
@@ -415,6 +417,8 @@ def _work(run: "Run", about: str = "") -> int:
             speed = values["steps_per_second"]
             left = f"{max(0, steps - step) / speed:,.0f} s left"
             about = [f"step {step:,} of {steps:,}", *latest.values()]
+            if broken:
+                about.append(f"WARNING: simulations broke down {broken:,} times")
             print("  ".join([*about, f"{speed:,.0f} steps/s", left]), flush=True)
 
     before = signal.signal(signal.SIGINT, ask)

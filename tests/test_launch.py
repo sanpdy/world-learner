@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +122,28 @@ def test_a_killed_training_process_can_be_resumed(tmp_path: Path) -> None:
     launch.train(run, stop=lambda: next(calls))
     steps = [m.step for m in run.metrics()]
     assert steps == list(range(256, latest.step + 257, 256))  # no gap and nothing twice
+
+
+def test_training_warns_about_simulations_that_break_down(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def train(run: Run, *, stop: object, report: Callable[..., None]) -> Status:
+        del run, stop
+        for step, broken in enumerate((0.0, 2.0, 3.0)):
+            clock.append(clock[-1] + 2)
+            report(step, {"failed_worlds": broken, "steps_per_second": 10.0})
+        return Status.FINISHED
+
+    clock = [0.0]
+    path = tmp_path / "small.json"
+    path.write_text(json.dumps(CONFIG), encoding="utf-8")
+    monkeypatch.setattr(launch, "train", train)
+    monkeypatch.setattr("worldlearner.cli.time.monotonic", lambda: clock[-1])
+    assert main(["train", str(path), "--root", str(tmp_path / "runs")]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("step")]
+    assert "WARNING" not in lines[0]
+    assert "WARNING: simulations broke down 2 times" in lines[1]
+    assert "WARNING: simulations broke down 5 times" in lines[2]
 
 
 def test_the_commands_go_from_training_to_a_fork(
