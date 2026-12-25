@@ -10,6 +10,7 @@ from torch import Tensor, nn
 from worldlearner.core import DenseEnv, EnvSpec, seeds
 
 from .collector import Collector, Experience
+from .opponents import Opponents
 from .policy import ActorCritic
 
 
@@ -106,6 +107,7 @@ class PPO:
         reward_weights: Mapping[str, float] | None = None,
         device: torch.device | str | None = None,
         attempt: int = 0,
+        opponents: Opponents | None = None,
     ) -> None:
         self.config, self.steps, self.step = config, steps, 0
         """`step` counts the decisions learned from, by all agents together."""
@@ -124,6 +126,7 @@ class PPO:
             config.ticks,
             seeds(seed, "worlds", env.num_worlds, attempt),
             self._random,
+            opponents,
         )
 
     def advance(self) -> dict[str, float]:
@@ -132,6 +135,7 @@ class PPO:
         for group in self._optimizer.param_groups:
             group["lr"] = self.config.rate * left
         report: dict[str, float] = {}
+        before = self.step
         # Decisions of different groups are learned from separately: they have separate policies.
         for name, experience in self._collector.collect().items():
             policy = policies_by_group(self.policies)[name]
@@ -142,6 +146,8 @@ class PPO:
             if len(rows):
                 learned = self._learn(policy, experience, rows, self.config.clip * left)
                 report |= {f"{name}/{key}": value for key, value in learned.items()}
+        if self._collector.opposition:
+            self._collector.opposition.passed(before, self.step)
         report["failed_worlds"] = float(self._collector.failures)
         self._collector.failures.zero_()
         return report
@@ -173,6 +179,8 @@ class PPO:
             for index, values in self._optimizer.state_dict()["state"].items()
             for name, value in values.items()
         }
+        if self._collector.opposition:
+            resume |= self._collector.opposition.saved()
         return self.policies.state_dict(), resume, {"step": self.step}
 
     def restore(
@@ -183,7 +191,11 @@ class PPO:
         self.step = int(state["step"])
         groups = self._optimizer.state_dict()["param_groups"]
         kept: dict[int, dict[str, Tensor]] = {}
+        if self._collector.opposition:
+            self._collector.opposition.restore(resume)
         for key, value in resume.items():
+            if not key.startswith("optimizer."):
+                continue
             _, index, name = key.split(".")
             kept.setdefault(int(index), {})[name] = value
         self._optimizer.load_state_dict({"state": kept, "param_groups": groups})

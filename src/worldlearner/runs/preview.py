@@ -14,6 +14,7 @@ import torch
 
 from worldlearner.core import (
     DenseEnv,
+    HasScripted,
     Report,
     Tensors,
     blame,
@@ -25,13 +26,20 @@ from worldlearner.core import (
     make,
     seeds,
 )
-from worldlearner.learn import ActorCritic, make_policies, play, policies_by_group
+from worldlearner.learn import (
+    ActorCritic,
+    learned,
+    make_policies,
+    policies_by_group,
+    scripted,
+)
+from worldlearner.learn import watch as let_play
 from worldlearner.scene import Recording, scene_of
 
 from . import files, presets
 from .checkpoints import Damaged
 from .index import entries
-from .launch import Training, described, unfit
+from .launch import Training, described, has_rivals, unfit
 from .record import Run, Status
 
 STATE = "preview.json"
@@ -68,6 +76,10 @@ class _Tally:
         self.earned: dict[str, dict[str, float]] = {}
         self.spec, self.num_worlds, self.device = env.spec, env.num_worlds, env.device
         self.reset, self.close = env.reset, env.close
+
+    def play_as(self, name: str) -> Mapping[str, Tensors]:
+        assert isinstance(self._env, HasScripted)
+        return self._env.play_as(name)
 
     def step(self, actions: Mapping[str, Tensors]) -> Any:
         step = self._env.step(actions)
@@ -131,7 +143,9 @@ def show(
     env = _Tally(make(name, 1, settings, within))
     try:
         policies, player = _player(name, within, root, settings, env)
-        random = None if player["run"] else torch.Generator().manual_seed(0)
+        random = torch.Generator().manual_seed(0)
+        if player["run"] and not has_rivals(env.spec):
+            random = None
         source = scene_of(env._env)  # pyright: ignore[reportPrivateUsage]
         recording = None
         if source:
@@ -148,7 +162,12 @@ def show(
                         recording = None
 
         try:
-            play(env, policies, seeds(0, "sample", 1), random=random, limit=TICKS, after_step=keep)
+            seat = learned(env, policies, random)
+            if env.spec.scripted and not player["run"]:
+                # The strongest player that comes with the world shows more than acting at random.
+                player["name"] = env.spec.scripted[-1]
+                seat = scripted(env, player["name"])
+            let_play(env, seat, seeds(0, "sample", 1), limit=TICKS, after_step=keep)
         finally:
             if recording:
                 recording.close()

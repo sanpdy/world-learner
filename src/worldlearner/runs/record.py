@@ -13,6 +13,7 @@
       checkpoints/000000004096/
       replays/          recorded episodes, made by evaluations
       evaluations/      one file each; kept apart from what training reports
+      ratings.json      how strong the Checkpoints are, in games of one against one
 
 A Run is started once and may be continued after an interruption, which is a new attempt. Its
 settings never change: a different task is a new Run whose parent is a Checkpoint of this one.
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from torch import Tensor
 
 FORMAT = 1
+RATINGS = "ratings.json"
 
 
 class Status(StrEnum):
@@ -168,6 +170,17 @@ class Run:
         name = f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}-{secrets.token_hex(3)}.json"
         files.write_json(self.folder / "evaluations" / name, about | dict(results))
         return about | dict(results)
+
+    def ratings(self) -> dict[str, Any] | None:
+        """The newest ratings, if there are any."""
+        path = self.folder / RATINGS
+        return files.read_json(path) if path.exists() else None
+
+    def add_ratings(self, results: Mapping[str, Any]) -> dict[str, Any]:
+        """Keep how strong the Checkpoints are, instead of what was found out before."""
+        about = {"time": _now(), **results}
+        files.write_json(self.folder / RATINGS, about)
+        return about
 
     def ask_to_stop(self) -> None:
         """Ask the process that trains this Run to save and stop after its present update."""

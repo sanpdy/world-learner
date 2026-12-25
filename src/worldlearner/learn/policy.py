@@ -1,7 +1,7 @@
 """The network that chooses actions and estimates how well things will go."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple, cast
 
 import torch
@@ -32,7 +32,8 @@ class ActorCritic(nn.Module):
             len(part.options) if isinstance(part, Discrete) else part.size
             for part in group.action.values()
         ]
-        self.actor = _network(inputs, hidden, sum(self._sizes), 0.01)
+        self.outputs = sum(self._sizes)
+        self.actor = _network(inputs, hidden, self.outputs, 0.01)
         self.critic = _network(inputs, hidden, 1, 1.0)
         self.spread = nn.ParameterDict(
             {
@@ -50,15 +51,27 @@ class ActorCritic(nn.Module):
             nn.init.zeros_(spread)
 
     def value(self, observation: Tensors) -> Tensor:
-        return self.critic(self._flat(observation))[..., 0]
+        return self.critic(self.row(observation))[..., 0]
 
     def act(
         self, observation: Tensors, mask: Tensors | None, random: torch.Generator | None
     ) -> Choice:
         """Choose actions. Without `random`, always the most likely one."""
-        flat = self._flat(observation)
+        flat = self.row(observation)
+        action = self.choose(self.actor(flat), mask, self.spread, random)
+        log_prob, _ = self._judge(flat, mask, action)
+        return Choice(action, log_prob, self.critic(flat)[..., 0])
+
+    def choose(
+        self,
+        said: Tensor,
+        mask: Tensors | None,
+        spreads: Mapping[str, Tensor] | nn.ParameterDict,
+        random: torch.Generator | None,
+    ) -> dict[str, Tensor]:
+        """Turn what an actor network says into actions."""
         action: dict[str, Tensor] = {}
-        for name, given in self._heads(flat, mask).items():
+        for name, given in self._heads(said, mask).items():
             noise = torch.empty_like(given)
             if isinstance(self.group.action[name], Discrete):
                 # Adding this noise and taking the best is an exact sample, and never picks an
@@ -69,15 +82,14 @@ class ActorCritic(nn.Module):
             elif random is None:
                 action[name] = given
             else:
-                action[name] = given + self.spread[name].exp() * noise.normal_(generator=random)
-        log_prob, _ = self._judge(flat, mask, action)
-        return Choice(action, log_prob, self.critic(flat)[..., 0])
+                action[name] = given + spreads[name].exp() * noise.normal_(generator=random)
+        return action
 
     def judge(
         self, observation: Tensors, mask: Tensors | None, action: Tensors
     ) -> tuple[Tensor, Tensor, Tensor]:
         """The log probability of `action`, the entropy, and the value."""
-        flat = self._flat(observation)
+        flat = self.row(observation)
         return *self._judge(flat, mask, action), self.critic(flat)[..., 0]
 
     def to_env(self, action: Tensors) -> dict[str, Tensor]:
@@ -90,7 +102,8 @@ class ActorCritic(nn.Module):
             sent[name] = value
         return sent
 
-    def _flat(self, observation: Tensors) -> Tensor:
+    def row(self, observation: Tensors) -> Tensor:
+        """Everything an agent observes, one after the other."""
         parts: list[Tensor] = []
         for name, field in self.group.observation.items():
             value = observation[name]
@@ -98,9 +111,9 @@ class ActorCritic(nn.Module):
             parts.append(value.reshape(*lead, -1).float())
         return torch.cat(parts, -1)
 
-    def _heads(self, flat: Tensor, mask: Tensors | None) -> dict[str, Tensor]:
+    def _heads(self, given: Tensor, mask: Tensors | None) -> dict[str, Tensor]:
         """Scores of the options, or the centre of a continuous action, for each part."""
-        pieces = cast("list[Tensor]", self.actor(flat).split(self._sizes, -1))
+        pieces = cast("list[Tensor]", given.split(self._sizes, -1))
         heads = dict(zip(self.group.action, pieces, strict=True))
         for name, legal in (mask or {}).items():
             heads[name] = heads[name].masked_fill(~legal, -torch.inf)
@@ -108,7 +121,7 @@ class ActorCritic(nn.Module):
 
     def _judge(self, flat: Tensor, mask: Tensors | None, action: Tensors) -> tuple[Tensor, Tensor]:
         log_prob = entropy = torch.zeros((), device=flat.device)
-        for name, given in self._heads(flat, mask).items():
+        for name, given in self._heads(self.actor(flat), mask).items():
             if isinstance(self.group.action[name], Discrete):
                 logs = given.log_softmax(-1)
                 log_prob = log_prob + logs.gather(-1, action[name][..., None])[..., 0]

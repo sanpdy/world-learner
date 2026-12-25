@@ -109,6 +109,11 @@ input[type="range"]::-moz-range-thumb { width: 11px; height: 11px; border: 0; bo
 .columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 100%; }
 .columns > div { border-right: 1px solid var(--line); padding-bottom: 8px; }
 
+.some { max-height: 100px; overflow: auto; border-bottom: 1px solid var(--line); }
+.strength { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); min-height: 190px; border-bottom: 1px solid var(--line); }
+.strength .chart { height: 200px; }
+.strength .meter { grid-template-columns: 150px minmax(0, 1fr) 44px; }
+
 .problems { border-bottom: 1px solid var(--line); padding-bottom: 6px; user-select: text; }
 .problems p { margin: 0; padding: 3px 10px; max-width: 110ch; }
 .problems b { font-weight: 600; color: var(--gold); }
@@ -126,6 +131,14 @@ input[type="range"]::-moz-range-thumb { width: 11px; height: 11px; border: 0; bo
 .meter i { height: 6px; border-radius: 2px; background: var(--p3); overflow: hidden; }
 .meter i::before { content: ""; display: block; height: 100%; background: var(--gold); transform-origin: 0; transform: scaleX(var(--v)); }
 .meter output { text-align: end; }
+.bars { position: absolute; inset: 10px 10px auto; display: flex; justify-content: space-between; gap: 24px; pointer-events: none; color: var(--dim); }
+.bars div { flex: 0 1 300px; display: grid; gap: 4px; }
+.bars div:last-child:not(:first-child) { text-align: end; }
+.bars i { height: 8px; border-radius: 2px; background: var(--p3); overflow: hidden; }
+.bars i + i { height: 4px; }
+.bars i::before { content: ""; display: block; height: 100%; background: var(--red); transform-origin: 0; transform: scaleX(var(--v)); }
+.bars i + i::before { background: var(--gold); }
+.bars div:last-child:not(:first-child) i::before { transform-origin: 100%; }
 .action { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
 .primary { background: var(--red); color: #fff; font-weight: 500; height: 26px; padding: 0 12px; }
 .primary:hover:enabled { background: #c52a48; }

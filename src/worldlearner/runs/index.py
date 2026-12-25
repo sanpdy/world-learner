@@ -12,7 +12,7 @@ from typing import NamedTuple
 from .files import PARTIAL
 from .record import Damaged, Run, Status
 
-VERSION = 1  # raise it when the table changes: an old index is then rebuilt
+VERSION = 2  # raise it when the table changes: an old index is then rebuilt
 
 
 class Entry(NamedTuple):
@@ -22,6 +22,8 @@ class Entry(NamedTuple):
     status: str
     step: int
     parent: str | None
+    world: str
+    """The name of its environment."""
 
 
 def entries(root: Path) -> list[Entry]:
@@ -43,7 +45,7 @@ def _entries(root: Path, path: Path) -> list[Entry]:
             database.execute("DROP TABLE IF EXISTS runs")
             database.execute(
                 "CREATE TABLE runs (id TEXT PRIMARY KEY, name TEXT, created TEXT, ending TEXT, "
-                "step INTEGER, parent TEXT, stamp TEXT)"
+                "step INTEGER, parent TEXT, world TEXT, stamp TEXT)"
             )
             database.execute(f"PRAGMA user_version = {VERSION}")
         known = dict(database.execute("SELECT id, stamp FROM runs"))
@@ -59,16 +61,17 @@ def _entries(root: Path, path: Path) -> list[Entry]:
         for run_id, stamp in present.items():
             if known.get(run_id) != stamp:
                 database.execute(
-                    "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (*_read(root / run_id), stamp),
                 )
         rows = database.execute(
-            "SELECT id, name, created, ending, step, parent FROM runs ORDER BY created DESC, id"
+            "SELECT id, name, created, ending, step, parent, world FROM runs "
+            "ORDER BY created DESC, id"
         ).fetchall()
     return [
         # Whether an unfinished Run is alive can change without any file changing.
-        Entry(i, name, created, ending or Run(root / i).status(), step, parent)
-        for i, name, created, ending, step, parent in rows
+        Entry(i, name, created, ending or Run(root / i).status(), step, parent, world)
+        for i, name, created, ending, step, parent, world in rows
     ]
 
 
@@ -82,12 +85,13 @@ def _stamp(folder: Path) -> str:
     return " ".join(parts)
 
 
-def _read(folder: Path) -> tuple[str, str, str, Status | str | None, int, str | None]:
+def _read(folder: Path) -> tuple[str, str, str, Status | str | None, int, str | None, str]:
     try:
         run = Run(folder)
         saved = run.checkpoints()
         step = max([event["step"] for event in run.events()] + [c.step for c in saved], default=0)
         parent = f"{run.parent.run}@{run.parent.step}" if run.parent else None
-        return run.id, run.name, run.created, run.ending(), step, parent
+        world = str(run.config.get("environment", {}).get("name", ""))
+        return run.id, run.name, run.created, run.ending(), step, parent, world
     except (Damaged, OSError, ValueError, KeyError, TypeError):
-        return folder.name, folder.name, "", "damaged", 0, None
+        return folder.name, folder.name, "", "damaged", 0, None, ""

@@ -33,7 +33,7 @@ function geometry([form, size]: Shape): T.BufferGeometry {
   const made =
     form === "capsule"
       ? new T.CapsuleGeometry(a / 2, Math.max(0, b - a), 8, 20)
-      : new T.CylinderGeometry(a / 2, a / 2, b, 24);
+      : new T.CylinderGeometry(a / 2, a / 2, b, 64);
   return made.rotateX(Math.PI / 2); // these stand along y in three.js, and along z here
 }
 
@@ -79,6 +79,7 @@ export class Viewport {
   private readonly watcher: ResizeObserver;
   private parts: Part[] = [];
   private replay: Replay | null = null;
+  private flat = false;
   private marks: { time: number; at: T.Vector3 }[] = [];
   private readonly rings = Array.from({ length: 6 }, () => {
     const material = new T.MeshBasicMaterial({ color: "#f0c56a", transparent: true, depthTest: false });
@@ -136,7 +137,7 @@ export class Viewport {
       replay.scene.kinds.forEach((kind, index) => {
         const shades = Object.values(COLORS);
         const color = COLORS[kind.color ?? ""] ?? shades[index % shades.length];
-        const material = () => new T.MeshStandardMaterial({ color, roughness: 0.75 });
+        const material = () => (this.flat ? new T.MeshBasicMaterial({ color }) : new T.MeshStandardMaterial({ color, roughness: 0.75 }));
         for (const shape of kind.shapes) {
           const mesh = new T.InstancedMesh(geometry(shape), material(), room);
           mesh.castShadow = mesh.receiveShadow = true;
@@ -151,6 +152,21 @@ export class Viewport {
     this.wake();
   }
 
+  /** Draw plain silhouettes, from far away and straight on, instead of lit bodies. */
+  drawFlat(flat: boolean) {
+    if (flat === this.flat) return;
+    this.flat = flat;
+    // A long lens from far away has almost no perspective.
+    this.camera.fov = flat ? 3 : 32;
+    this.camera.updateProjectionMatrix();
+    this.floor.visible = !flat;
+    const { replay, time } = this;
+    this.replay = null;
+    this.show(replay);
+    this.time = time;
+    this.wake();
+  }
+
   /** Point the camera at the whole scene. */
   frameAll() {
     if (!this.replay) return;
@@ -162,9 +178,9 @@ export class Viewport {
     const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
     this.focus = null;
     const from = above
-      ? new T.Vector3(0, -0.3, 1)
+      ? new T.Vector3(0, this.flat ? -1e-4 : -0.3, 1)
       : dimensions === 2
-        ? new T.Vector3(0, -1, 0.2)
+        ? new T.Vector3(0, -1, this.flat ? 0 : 0.2)
         : new T.Vector3(0.55, -1, 0.6);
     from.normalize();
     // So far away that every corner is in the picture, with a little room around it.
@@ -177,6 +193,10 @@ export class Viewport {
       distance = Math.max(distance, across / half + corner.dot(from));
     }
     this.camera.position.copy(middle).addScaledVector(from, distance);
+    // The less there is in between, the better near and far things can be told apart.
+    this.camera.near = this.flat ? distance / 5 : 0.01;
+    this.camera.far = this.flat ? distance * 5 : 2000;
+    this.camera.updateProjectionMatrix();
     this.controls.target.copy(middle);
     this.controls.update();
     const reach = Math.max(size.x, size.y, size.z);
@@ -187,7 +207,7 @@ export class Viewport {
     const unit = 10 ** Math.floor(Math.log10(reach / 8));
     const tile = [1, 2, 5, 10].map((n) => n * unit).find((n) => n >= reach / 12)!;
     ((this.floor.material as T.MeshLambertMaterial).map as T.Texture).repeat.setScalar((reach * 40) / (tile * 2));
-    this.stage.fog = new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
+    this.stage.fog = this.flat ? null : new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
     this.light.position.copy(middle).add(new T.Vector3(-0.4, -0.7, 1.2).multiplyScalar(reach * 1.5));
     this.light.target.position.copy(middle);
     const shadow = this.light.shadow.camera;
@@ -320,7 +340,7 @@ export class Viewport {
       const age = (this.time - mark.time) / MARK;
       ring.position.copy(mark.at);
       ring.quaternion.copy(this.camera.quaternion);
-      ring.scale.setScalar(this.size * (0.03 + 0.07 * Math.sqrt(age)));
+      ring.scale.setScalar(this.size * (0.02 + 0.045 * Math.sqrt(age)));
       ring.material.opacity = 1 - age;
     });
     return a;

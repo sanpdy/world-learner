@@ -48,9 +48,15 @@ class GroupSpec:
     observation: Mapping[str, Field]
     action: Mapping[str, Discrete | Continuous]
     reward_terms: tuple[str, ...] = ("reward",)
-    rivals: bool = False
-    """They play against each other, so what they earn on average does not show how good they are.
-    Then one of them is also measured against others that act at random."""
+    rivals: str = ""
+    """The reward term that says who won: above 0 for a winner and below 0 for a loser. Empty if
+    they do not play against each other. What rivals earn among themselves does not show how good
+    they are, so they are measured against others, and can learn from opponents."""
+
+    def __post_init__(self) -> None:
+        if self.rivals and self.rivals not in self.reward_terms:
+            known = ", ".join(self.reward_terms)
+            raise ValueError(f"rivals must name the reward for winning, which is one of {known}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,6 +67,8 @@ class EnvSpec:
     """The longest an episode can last. None if the world has no limit."""
     determinism: int = 0
     """0: none. 1: same machine and batch size. 2: any batch size. 3: any device."""
+    scripted: tuple[str, ...] = ()
+    """Players with fixed rules that come with the world, the weakest first."""
 
 
 def places(mask: Tensor) -> list[tuple[int, ...]]:

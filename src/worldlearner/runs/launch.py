@@ -1,19 +1,35 @@
 """Training, forking and evaluating Runs."""
 
 import dataclasses
+import math
 import secrets
 import statistics
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
+from torch import Tensor
 from torch.nn import ModuleDict
 
-from worldlearner.core import Discrete, EnvSpec, build, complete, find, make, seeds
-from worldlearner.learn import PPO, PPOConfig, make_policies, play, policies_by_group
+from worldlearner.core import DenseEnv, Discrete, EnvSpec, build, complete, find, make, seeds
+from worldlearner.learn import (
+    PPO,
+    ActorCritic,
+    Opponents,
+    Player,
+    PPOConfig,
+    aimless,
+    learned,
+    make_policies,
+    play,
+    policies_by_group,
+    scripted,
+    seated,
+    watch,
+)
 from worldlearner.scene import Recording, SceneSource, scene_of
 
 from . import files
@@ -43,6 +59,8 @@ class Training:
     ppo: PPOConfig = dataclasses.field(default_factory=PPOConfig)
     reward_weights: dict[str, float] = dataclasses.field(default_factory=dict[str, float])
     """How much each reward term counts while learning. Those not named count once."""
+    opponents: Opponents = dataclasses.field(default_factory=Opponents)
+    """Whom rivals meet while they learn, besides themselves."""
     device: str | None = None
     """Where to learn, such as "cuda". By default where the environment runs."""
     sample_ticks: int = 1000
@@ -124,10 +142,20 @@ def unfit(run: Run, checkpoint: Checkpoint, training: Training, within: Path) ->
     place = training.environment
     env = make(place.name, 1, place.settings, within)
     try:
-        now, before = described(env.spec)["groups"], (run.world or {}).get("groups", {})
-        policies = make_policies(env.spec, training.ppo).state_dict()
+        spec, policies = env.spec, make_policies(env.spec, training.ppo).state_dict()
     finally:
         env.close()
+    if difference := unlike(run, spec):
+        return difference
+    saved = checkpoint.load().policy
+    if {k: v.shape for k, v in saved.items()} != {k: v.shape for k, v in policies.items()}:
+        return "the network has another size"
+    return ""
+
+
+def unlike(run: Run, spec: EnvSpec) -> str:
+    """What agents see or do differently than in the world that `run` learned, or ""."""
+    now, before = described(spec)["groups"], (run.world or {}).get("groups", {})
     if before and set(now) != set(before):
         return f"the groups were {', '.join(before)} and are {', '.join(now)}"
     for group in before:
@@ -137,9 +165,6 @@ def unfit(run: Run, checkpoint: Checkpoint, training: Training, within: Path) ->
             # The order counts too, because the network only sees one long row of numbers.
             if list(was.items()) != list(has.items()):
                 return f"the {part} of {group} was {was} and is {has}"
-    saved = checkpoint.load().policy
-    if {k: v.shape for k, v in saved.items()} != {k: v.shape for k, v in policies.items()}:
-        return "the network has another size"
     return ""
 
 
@@ -175,6 +200,7 @@ def train(
                 reward_weights=training.reward_weights,
                 device=training.device,
                 attempt=writer.attempt,
+                opponents=training.opponents,
             )
             if writer.start:
                 learner.restore(*writer.start.load())
@@ -198,7 +224,7 @@ def train(
                 every = training.checkpoint_every
                 due = learner.step // every > saved // every or learner.step >= training.steps
                 if due or before == 0:
-                    values |= _against_random(run, training, learner.policies)
+                    values |= _against_others(run, training, learner.policies)
                 writer.metrics(learner.step, values)
                 report(learner.step, values)
                 if due:
@@ -210,28 +236,45 @@ def train(
     return Status.FINISHED
 
 
-def _against_random(run: Run, training: Training, policies: ModuleDict) -> dict[str, float]:
-    """How rivals do against others that act at random. Among themselves they always break even."""
-    place = training.environment
-    env = make(place.name, 32, place.settings, run.code)
+def _against_others(run: Run, training: Training, policies: ModuleDict) -> dict[str, float]:
+    """How often rivals win against players that stay the same. Among themselves they break even.
+
+    1 means always, and a draw counts as half a win.
+    """
+    place, games = training.environment, 32
+    probe = make(place.name, 1, place.settings, run.code)
+    spec = probe.spec
+    probe.close()
+    names = ["random", *spec.scripted]
+    if not has_rivals(spec):
+        return {}
+    env = make(place.name, games * len(names), place.settings, run.code)
     try:
-        rivals = [name for name, group in env.spec.groups.items() if group.rivals]
-        if not rivals:
-            return {}
-        device = next(policies.parameters()).device  # maybe not where so few worlds run
+        # The networks may be on another device than so few worlds.
+        device = next(policies.parameters()).device
         draws = [
             torch.Generator(device).manual_seed(int(seeds(run.seed, what, 1)[0]))
             for what in ("progress", "progress of the others")
         ]
-        starts = seeds(run.seed, "progress worlds", env.num_worlds)
-        played = play(env, policies_by_group(policies), starts, random=draws[0], others=draws[1])
-        return {
-            f"{name}/against_random": statistics.fmean(played.returns[name])
-            for name in rivals
-            if played.returns[name]
-        }
+        own = policies_by_group(policies)
+        against = [aimless(env, own, draws[1]), *(scripted(env, name) for name in spec.scripted)]
+        blocks = torch.arange(env.num_worlds, device=env.device)[:, None] // games
+        which = {k: blocks.expand(-1, group.slots) for k, group in spec.groups.items()}
+        starts = seeds(run.seed, "progress worlds", games).repeat(len(names))
+        played = play(env, own, starts, random=draws[0], others=seated(against, which))
+        found: dict[str, float] = {}
+        for group, scores in played.scores.items():
+            for index, name in enumerate(names):
+                seats = zip(played.seats[group], scores, strict=True)
+                if mine := [score for (world, _), score in seats if world // games == index]:
+                    found[f"{group}/score_against_{name}"] = statistics.fmean(mine)
+        return found
     finally:
         env.close()
+
+
+def has_rivals(spec: EnvSpec) -> bool:
+    return any(group.rivals for group in spec.groups.values())
 
 
 def described(spec: EnvSpec) -> dict[str, Any]:
@@ -252,8 +295,17 @@ def described(spec: EnvSpec) -> dict[str, Any]:
             },
             "action": actions,
             "reward_terms": list(group.reward_terms),
+            "rivals": group.rivals,
         }
-    return {"name": spec.name, "max_ticks": spec.max_ticks, "groups": groups}
+    return {
+        "name": spec.name,
+        "max_ticks": spec.max_ticks,
+        "groups": groups,
+        "scripted": list(spec.scripted),
+    }
+
+
+type Rival = tuple[Run, Checkpoint]
 
 
 def evaluate(
@@ -262,32 +314,46 @@ def evaluate(
     *,
     episodes: int,
     seed: int = 0,
-    sample: bool = False,
+    sample: bool | None = None,
     record: int = 0,
     compare: bool = False,
+    against: str | Rival = "",
 ) -> dict[str, Any]:
     """Play whole episodes with a Checkpoint and keep the result with the Run.
 
     The seeds are not those of training. With the same `seed`, every Checkpoint and every Fork meets
-    the same starts. `sample` draws actions as in training instead of taking the most likely one.
+    the same starts. `sample` draws actions as in training instead of taking the most likely one,
+    which is the default only for rivals: to be hard to predict is a part of what they learn.
     The first `record` episodes are kept as replays. `compare` also plays the same starts with the
     other way to choose, and at random: a return means little without knowing what doing nothing
     useful earns.
+
+    `against` makes it a match, with "random", a scripted player, or a Checkpoint of any Run whose
+    agents see and do the same. Every start is then played once from each side, and only the
+    Checkpoint itself is counted.
     """
     training = build(Training, run.config)
     env = make(training.environment.name, episodes, training.environment.settings, run.code)
     try:
-        policies = make_policies(env.spec, training.ppo)
-        policies.load_state_dict(checkpoint.load().policy)
-        policies.to(training.device or env.device)
+        if sample is None:
+            sample = has_rivals(env.spec)
+        device = training.device or env.device
+        watching = _loaded(checkpoint, training, env, device)
 
-        def draw() -> torch.Generator:
-            random = torch.Generator(training.device or env.device)
-            return random.manual_seed(int(seeds(seed, "evaluation actions", 1)[0]))
+        def draw(what: str = "evaluation actions") -> torch.Generator:
+            random = torch.Generator(device)
+            return random.manual_seed(int(seeds(seed, what, 1)[0]))
 
-        random = draw() if sample else None
-        starts = seeds(seed, "evaluation worlds", episodes)
-        watching = policies_by_group(policies)
+        def other() -> Player | None:
+            if not against:
+                return None
+            random = draw("evaluation opponent")
+            return opponent(against, env, watching, device, random, sample=sample)
+
+        random, rival = draw() if sample else None, other()
+        sides = max(group.slots for group in env.spec.groups.values()) if rival else 1
+        starts = seeds(seed, "evaluation worlds", math.ceil(episodes / sides))
+        starts = starts.repeat_interleave(sides)[:episodes]
         if record:
             source = scene_of(env)
             if source is None:
@@ -296,25 +362,142 @@ def evaluate(
             recorded = range(min(record, episodes))
             label = secrets.token_hex(3)
             with _Recorder(run, checkpoint.step, label, source, recorded, about) as recorder:
-                played = play(env, watching, starts, random=random, after_step=recorder.keep)
+                played = play(
+                    env, watching, starts, random=random, after_step=recorder.keep, others=rival
+                )
             replays = recorder.saved
         else:
-            played, replays = play(env, watching, starts, random=random), list[str]()
+            played = play(env, watching, starts, random=random, others=rival)
+            replays = list[str]()
         compared: dict[str, Any] = {}
         if compare:
-            other = play(env, watching, starts, random=None if sample else draw())
-            compared["most likely" if sample else "sampled"] = summary(other._asdict())
-            if any(group.rivals for group in env.spec.groups.values()):
-                against = play(env, watching, starts, random=random, others=draw())
-                compared["against random"] = summary(against._asdict())
+            turned = play(env, watching, starts, random=None if sample else draw(), others=other())
+            compared["most likely" if sample else "sampled"] = summary(turned._asdict())
+        if compare and not against:
+            if has_rivals(env.spec):
+                for name in ("random", *env.spec.scripted):
+                    player = opponent(name, env, watching, device, draw("evaluation opponent"))
+                    met = play(env, watching, starts, random=random, others=player)
+                    compared[f"against {name}"] = summary(met._asdict())
             for policy in watching.values():
                 policy.forget()
             compared["random"] = summary(play(env, watching, starts, random=draw())._asdict())
     finally:
         env.close()
     results = {"episodes": episodes, "seed": seed, "sample": sample, **played._asdict()}
-    results |= {"replays": replays, "compared": compared}
+    del results["seats"]
+    results |= {"replays": replays, "compared": compared, "against": _named(against)}
     return run.add_evaluation(checkpoint, results)
+
+
+def _named(player: str | Rival) -> str:
+    if isinstance(player, str):
+        return player
+    run, checkpoint = player
+    return f"{run.name} at {checkpoint.step:,}"
+
+
+def _loaded(
+    checkpoint: Checkpoint, training: Training, env: DenseEnv, device: torch.device | str
+) -> dict[str, ActorCritic]:
+    policies = make_policies(env.spec, training.ppo)
+    policies.load_state_dict(checkpoint.load().policy)
+    return policies_by_group(policies.to(device))
+
+
+def opponent(
+    who: str | Rival,
+    env: DenseEnv,
+    policies: Mapping[str, ActorCritic],
+    device: torch.device | str,
+    random: torch.Generator,
+    *,
+    sample: bool = True,
+) -> Player:
+    """Anybody who can play in `env`. `policies` only say how to act at random there."""
+    if who == "random":
+        return aimless(env, policies, random)
+    if isinstance(who, str):
+        return scripted(env, who)
+    run, checkpoint = who
+    if difference := unlike(run, env.spec):
+        raise ValueError(f"{run.name} cannot play in this world: {difference}")
+    theirs = _loaded(checkpoint, build(Training, run.config), env, device)
+    return learned(env, theirs, random if sample else None)
+
+
+def rate(
+    run: Run, *, games: int = 40, versions: int = 8, others: Sequence[Rival] = (), seed: int = 0
+) -> dict[str, Any]:
+    """Let the Checkpoints of a Run play everybody else and each other, and rate them all.
+
+    Every pair plays `games` games, half of them from each side. As in chess, 200 points more mean
+    winning about three times out of four. Acting at random is 0.
+    """
+    training = build(Training, run.config)
+    saved = run.checkpoints()
+    if not saved:
+        raise LookupError(f"{run.id} has no intact Checkpoint")
+    # Spread out from the first to the last.
+    chosen = sorted({round(i * (len(saved) - 1) / max(1, versions - 1)) for i in range(versions)})
+    place = training.environment
+    probe = make(place.name, 1, place.settings, run.code)
+    spec = probe.spec
+    probe.close()
+    rivals = [name for name, group in spec.groups.items() if group.rivals]
+    if len(rivals) != 1 or spec.groups[rivals[0]].slots != 2:
+        raise ValueError(f"{spec.name} is not a game of one against one, so nobody can be rated")
+    versus: list[str | Rival] = ["random", *spec.scripted, *((run, saved[i]) for i in chosen)]
+    versus += others
+    pairs = [(a, b) for a in range(len(versus)) for b in range(a)]
+    half = max(1, games // 2)
+    env = make(place.name, len(pairs) * 2 * half, place.settings, run.code)
+    try:
+        device = training.device or env.device
+        random = torch.Generator(device).manual_seed(int(seeds(seed, "rating actions", 1)[0]))
+        blank = policies_by_group(make_policies(spec, training.ppo).to(device))
+        players = [opponent(who, env, blank, device, random) for who in versus]
+        # Every start twice, with the seats swapped.
+        seats = [pair for a, b in pairs for _ in range(half) for pair in ((a, b), (b, a))]
+        who = {rivals[0]: torch.tensor(seats, device=env.device)}
+        starts = seeds(seed, "rating worlds", half).repeat_interleave(2).repeat(len(pairs))
+        played = watch(env, seated(players, who), starts)
+    finally:
+        env.close()
+    won = torch.zeros(len(versus), len(versus), dtype=torch.float64)
+    for (world, slot), score in zip(played.seats[rivals[0]], played.scores[rivals[0]], strict=True):
+        won[seats[world][slot], seats[world][1 - slot]] += score
+    table = [
+        {
+            "name": _named(who),
+            "run": None if isinstance(who, str) else who[0].id,
+            "step": None if isinstance(who, str) else who[1].step,
+            "rating": rating,
+        }
+        for who, rating in zip(versus, ratings(won), strict=True)
+    ]
+    return run.add_ratings({"games": 2 * half, "seed": seed, "players": table, "won": won.tolist()})
+
+
+def ratings(won: Tensor) -> list[float]:
+    """Elo ratings, relative to the first player. `won[a, b]` holds what a scored against b.
+
+    The most likely ones, if everybody had also drawn once with everybody else. Without that, a
+    player who never lost would be infinitely strong.
+    """
+    count = len(won)
+    won = won + 0.5 * (1 - torch.eye(count, dtype=won.dtype))
+    games = won + won.T
+    strength = torch.ones(count, dtype=won.dtype)
+    for _ in range(10_000):
+        expected = (games / (strength[:, None] + strength)).sum(1)
+        better = won.sum(1) / expected
+        better = better / better[0]
+        done = bool((better / strength - 1).abs().max() < 1e-9)
+        strength = better
+        if done:
+            break
+    return cast("list[float]", (400 * strength.log10()).tolist())
 
 
 def summary(played: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -326,6 +509,11 @@ def summary(played: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             "lowest": min(returns),
             "ticks": statistics.fmean(played["lengths"][group]),
             "terms": played["terms"][group],
+            **(
+                {"score": statistics.fmean(scores)}
+                if (scores := played["scores"].get(group))
+                else {}
+            ),
         }
         for group, returns in played["returns"].items()
         if returns
@@ -335,8 +523,9 @@ def summary(played: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 class _Sampler:
     """Records one episode with every Checkpoint, so that a Run can be watched as it learns.
 
-    All of them start alike and take the most likely actions, in a world of their own. So they show
-    only what the policy learned, and training goes on as if nobody watched.
+    All of them start alike, in a world of their own, so that training goes on as if nobody watched.
+    They take the most likely actions, to show only what the policy learned. Rivals draw theirs, or
+    two copies of the same policy would do the same all the time.
     """
 
     def __init__(self, run: Run, training: Training) -> None:
@@ -353,10 +542,14 @@ class _Sampler:
         start = seeds(self._run.seed, "sample", 1)
         about = {"environment": self._env.spec.name}
         with _Recorder(self._run, step, SAMPLE, self._source, range(1), about) as recorder:
+            random = None
+            if has_rivals(self._env.spec):
+                random = torch.Generator(next(policies.parameters()).device).manual_seed(0)
             play(
                 self._env,
                 policies_by_group(policies),
                 start,
+                random=random,
                 limit=self._training.sample_ticks,
                 after_step=recorder.keep,
             )

@@ -134,12 +134,12 @@ try {
   await page.locator("header").click({ position: { x: 400, y: 10 } });
   await page.evaluate("document.activeElement.blur()");
 
-  for (const template of ["minichess", "village", "walker"]) {
+  for (const template of ["crates", "duel", "minichess", "sumo", "village", "walker"]) {
     await page.keyboard.press("w");
     await page.getByPlaceholder("my_world").fill(`my_${template}`);
     await page.getByLabel("start from").selectOption(template);
     await button("Make it").click();
-    await page.getByText(`my_${template} as it is now, played at random`).waitFor({ timeout: 60_000 });
+    await page.getByText(new RegExp(`my_${template} as it is now, played (at random|by its own)`)).waitFor({ timeout: 60_000 });
     await page.getByText(/No problems found/).waitFor({ timeout: 60_000 });
     await page.waitForTimeout(500);
     await picture(`12-${template}`);
@@ -147,6 +147,30 @@ try {
     say(`the template ${template} plays`);
   }
 
+  // Two that learned nothing yet are enough to see that everything about opponents works.
+  await page.locator("label", { has: page.getByText("world", { exact: true }) }).locator("select").selectOption("my_duel");
+  await page.getByText(/my_duel as it is now, played by its own expert/).waitFor({ timeout: 60_000 });
+  await page.getByLabel("steps", { exact: true }).fill("3000");
+  await page.getByLabel("worlds", { exact: true }).fill("16");
+  await page.getByLabel("seconds", { exact: true }).fill("5");
+  await button("Start Run").click();
+  await page.locator("footer", { hasText: /my-duel.*finished at step/ }).waitFor({ timeout: 90_000 });
+  await page.getByText("Won against the expert (1 is always)").waitFor();
+  await page.keyboard.press("3");
+  await page.getByLabel("opponent").selectOption({ label: "the expert" });
+  await page.getByLabel("episodes", { exact: true }).fill("20");
+  await button("Evaluate this Checkpoint").click();
+  await page.locator("td", { hasText: /^expert$/ }).waitFor({ timeout: 60_000 });
+  await button("Rate all").click();
+  await page.getByText(/Ratings in my_duel/).waitFor({ timeout: 90_000 });
+  await page.locator("header").click({ position: { x: 400, y: 10 } });
+  await page.keyboard.press("d");
+  await page.waitForTimeout(500);
+  await picture("13-duel");
+  await page.keyboard.press("d");
+  say("agents play against others and are rated");
+
+  await page.locator(".left .row", { hasText: "meteors" }).first().click();
   await page.keyboard.press("2");
   await page.getByText("edited since").waitFor();
   say("the Run says that its world has changed");

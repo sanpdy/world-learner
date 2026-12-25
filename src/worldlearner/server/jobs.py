@@ -60,9 +60,16 @@ class Jobs:
     def resume(self, run: str) -> str:
         return self._start_run(["resume", run], {}, None, None)
 
-    def evaluate(self, run: str, step: int, episodes: int, seed: int, record: int) -> Job:
+    def rate(self, run: str, games: int, others: Sequence[str]) -> Job:
+        return self._start(["rate", run, f"--games={games}", *(f"--with={o}" for o in others)], run)
+
+    def evaluate(
+        self, run: str, step: int, episodes: int, seed: int, record: int, against: str
+    ) -> Job:
         options = [f"--checkpoint={step}", f"--episodes={episodes}", f"--seed={seed}"]
-        return self._start(["evaluate", run, *options, f"--record={record}"], run)
+        return self._start(
+            ["evaluate", run, *options, f"--record={record}", f"--against={against}"], run
+        )
 
     def list(self) -> list[dict[str, Any]]:
         return [job.describe() for job in self._jobs]

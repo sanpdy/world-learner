@@ -2,15 +2,16 @@
 
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import torch
+from duel_by_hand import Fight, Fighter
 
 from worldlearner.core import EMPTY, blame, find, forget, make, seeds
 from worldlearner.kit import templates
 from worldlearner.kit.ticks import Dice
-from worldlearner.learn import PPOConfig, make_policies, play, policies_by_group
+from worldlearner.learn import PPOConfig, aimless, make_policies, play, policies_by_group
 from worldlearner.runs import launch, presets
 from worldlearner.scene import scene_of
 
@@ -99,9 +100,161 @@ def test_one_among_random_rivals_is_measured(tmp_path: Path) -> None:
     policies = policies_by_group(make_policies(env.spec, PPOConfig(hidden=(8,))))
     draws = [torch.Generator().manual_seed(n) for n in range(2)]
     starts = seeds(0, "x", 40)
-    played = play(env, policies, starts, random=draws[0], others=draws[1])
+    played = play(env, policies, starts, random=draws[0], others=aimless(env, policies, draws[1]))
     assert len(played.returns["player"]) == 40
     assert abs(sum(played.returns["player"])) < 25  # an untrained one is no better than the others
+
+
+def compare_duels(place: Path, worlds: int, ticks: int, seed: int, **settings: Any) -> int:
+    """Play at random by both versions of the rules. Returns how many fights were completed."""
+    env = world("duel", place, worlds, **settings)
+    names = "x", "z", "drift", "slide", "rise", "face", "doing", "left", "health", "stamina"
+    random = torch.Generator(env.device).manual_seed(seed)
+    ready = env.reset(seeds(seed, "duel", worlds).to(env.device))["fighter"]
+
+    def fight(w: int, xs: list[int]) -> Fight:
+        return Fight([Fighter(xs[0], 1), Fighter(xs[1], -1)])
+
+    fights = [fight(w, xs) for w, xs in enumerate(env._state.x.tolist())]
+    done = 0
+    for _ in range(ticks):
+        act = {
+            k: (torch.rand(m.shape, device=env.device, generator=random) * m).argmax(-1)
+            for k, m in ready.action_mask.items()
+        }
+        step = env.step({"fighter": act})
+        ready = step.ready["fighter"]
+        won = step.outcome["fighter"].reward_terms[..., 0].tolist()
+        ended = step.world_ended.tolist()
+        feet, hands = act["feet"].tolist(), act["hands"].tolist()
+        numbers = torch.stack([getattr(env._state, n) for n in names], -1)
+        state = cast("list[list[list[int]]]", numbers.tolist())
+        for w, game in enumerate(fights):
+            game.tick([(feet[w][i], hands[w][i]) for i in range(2)])
+            assert (game.winner is not None) == ended[w]
+            if game.winner is not None:
+                wins = {-1: [0, 0], 0: [1, -1], 1: [-1, 1]}[game.winner]
+                assert won[w] == wins
+                fights[w], done = fight(w, [row[0] for row in state[w]]), done + 1
+            for i, one in enumerate(fights[w].fighters):
+                mine = [getattr(one, name) for name in names]
+                assert mine == state[w][i], (w, i, names)
+    return done
+
+
+def test_the_duel_follows_the_rules(tmp_path: Path) -> None:
+    assert compare_duels(tmp_path, 40, 950, seed=1) >= 40
+
+
+def test_sumo_is_fair_and_decided_by_the_ring(tmp_path: Path) -> None:
+    pytest.importorskip("mujoco")
+    env = world("sumo", tmp_path, 4)
+    env.reset(torch.arange(4))
+    names = {kind.name for kind in env.scene().description.kinds}
+    assert names == {"ring", "rim", "wrestler", "thigh", "shin"} | {
+        f"{team}_{part}" for team in ("red", "blue") for part in ("back", "plow", "foot")
+    }
+    still = {"wrestler": {"motors": torch.zeros(4, 2, env.joints)}}
+    assert not any(env.step(still).world_ended.any() for _ in range(50))  # they can stand
+
+    # Both see the same from their own side, whichever of them is called the first.
+    state = env._state
+    seen = {k: v.clone() for k, v in env.see(state)["wrestler"].items()}
+    kept = state.place, state.speed, state.action
+    state.place, state.speed, state.action = (v.flip(1) for v in kept)
+    for name, value in env.see(state)["wrestler"].items():
+        assert torch.allclose(value, seen[name].flip(1), atol=1e-6), name
+    state.place, state.speed, state.action = kept
+
+    # Out of the ring, on the back, and both at once.
+    state.place = state.place.clone()
+    state.place[0, 0, 0] = env.ring + 0.1
+    state.place[1, 1, 3:7] = torch.tensor([0.0, 1.0, 0.0, 0.0])
+    state.place[2, :, 0] = torch.tensor([-env.ring - 0.1, env.ring + 0.1])
+    step = env.step(still)
+    won, slow = step.outcome["wrestler"].reward_terms[..., :2].unbind(-1)
+    assert won.tolist() == [[-2, 2], [2, -2], [0, 0], [0, 0]]
+    assert step.world_ended.tolist() == [True, True, True, False]
+    assert not slow.any()
+    assert not step.world_error.any()
+
+    env._state.time[3] = 1
+    step = env.step(still)
+    won, slow = step.outcome["wrestler"].reward_terms[..., :2].unbind(-1)
+    assert won[3].tolist() == [0, 0]
+    assert slow[3].tolist() == [-1, -1]
+    assert step.world_ended.tolist() == [False, False, False, True]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_broken_physics_ends_one_world_and_is_counted(tmp_path: Path, device: str) -> None:
+    pytest.importorskip("mujoco")
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no GPU")
+    env = world("sumo", tmp_path, 3, device=device)
+    env.reset(torch.arange(3, device=device))
+    env._state.speed = env._state.speed.clone()
+    env._state.speed[1] = float("nan")
+    step = env.step({"wrestler": {"motors": torch.zeros(3, 2, env.joints, device=device)}})
+    assert step.world_error.tolist() == [0, 1, 0]
+    assert step.world_ended.tolist() == [False, True, False]
+    assert all(v.isfinite().all() for v in step.ready["wrestler"].observation.values())
+
+
+def solve(size: int, walls: set[Square], marks: set[Square], start: Any) -> list[int]:
+    """The shortest solution, found by trying everything. Moves are up, down, left and right."""
+    ways = [(1, 0), (-1, 0), (0, -1), (0, 1)]
+    came: dict[Any, tuple[Any, int]] = {start: (None, -1)}
+    waiting = [start]
+    for state in waiting:
+        (row, column), crates = state
+        if crates == marks:
+            path: list[int] = []
+            while state is not None:
+                state, way = came[state]
+                path.append(way)
+            return path[-2::-1]
+        for way, (up, right) in enumerate(ways):
+            to, beyond = (row + up, column + right), (row + 2 * up, column + 2 * right)
+
+            def free(square: Square) -> bool:
+                return square not in walls and min(square) >= 0 and max(square) < size
+
+            if not free(to) or (to in crates and (not free(beyond) or beyond in crates)):
+                continue
+            after = (to, crates - {to} | {beyond} if to in crates else crates)
+            if after not in came:
+                came[after] = state, way
+                waiting.append(after)
+    raise AssertionError("this level cannot be solved")
+
+
+def test_every_puzzle_can_be_solved(tmp_path: Path) -> None:
+    env = world("crates", tmp_path, 12, size=6)
+    env.reset(seeds(0, "puzzles", 12))
+    s, size = env._state, 6
+    plans: list[list[int]] = []
+    for w in range(12):
+        walls, marks = (
+            {divmod(int(i), size) for i in v[w].nonzero()[:, 0]} for v in (s.wall, s.mark)
+        )
+        crates = frozenset(divmod(int(i), size) for i in s.crate[w])
+        assert len(marks) == len(crates) == 2
+        assert not marks & crates
+        plans.append(solve(size, walls, marks, (divmod(int(s.player[w, 0]), size), crates)))
+    solved, ended = [0] * 12, [False] * 12
+    for tick in range(max(map(len, plans))):
+        legal = env.legal(env._state)["player"]["move"]
+        moves = [
+            plan[tick] if tick < len(plan) else int(legal[w, 0].int().argmax())
+            for w, plan in enumerate(plans)
+        ]
+        assert all(ended[w] or bool(legal[w, 0, move]) for w, move in enumerate(moves))
+        step = env.step({"player": {"move": torch.tensor(moves)[:, None]}})
+        for w in range(12):
+            if bool(step.world_ended[w]) and not ended[w]:
+                ended[w], solved[w] = True, tick + 1
+    assert solved == [len(plan) for plan in plans]
 
 
 def test_progress_of_rivals_is_recorded(tmp_path: Path) -> None:
@@ -114,7 +267,7 @@ def test_progress_of_rivals_is_recorded(tmp_path: Path) -> None:
     settings["ppo"] |= {"ticks": 32, "epochs": 1, "hidden": [8]}
     run = launch.new(tmp_path / "runs", "a", settings, 0, within=tmp_path)
     launch.train(run)
-    measured = [m.step for m in run.metrics() if "player/against_random" in m.values]
+    measured = [m.step for m in run.metrics() if "player/score_against_random" in m.values]
     assert measured == [512, 1024, 1536]  # at first, and with every Checkpoint
 
 

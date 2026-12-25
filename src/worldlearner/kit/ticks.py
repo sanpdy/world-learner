@@ -11,7 +11,7 @@ Rules are written for all of them together, with `torch.where` instead of `if`.
 import dataclasses
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -111,11 +111,19 @@ class TickWorld[S](ABC):
         max_ticks: int,
         device: str = "cpu",
         repeatable: bool = True,
+        scripted: Mapping[str, Callable[[S, Dice], Mapping[str, Tensors]]] | None = None,
     ) -> None:
+        """`scripted` names players with fixed rules, the weakest first. Each is a function of the
+        state and of dice, and returns an action for every agent. The learner can play against
+        them, and be measured by them.
+        """
         self.num_worlds, self.device = worlds, torch.device(best_device(device, worlds))
         module = type(self).__module__.split(".")
         name = module[-2] if len(module) > 1 else module[0]  # the folder of the world
-        self.spec = EnvSpec(name, dict(groups), max_ticks=max_ticks, determinism=2 * repeatable)
+        self._scripted = dict(scripted or {})
+        self.spec = EnvSpec(
+            name, dict(groups), max_ticks, 2 * repeatable, scripted=tuple(self._scripted)
+        )
         self._limit = max_ticks
         self._scene = _Scene(scene, groups)
 
@@ -171,6 +179,10 @@ class TickWorld[S](ABC):
 
     def close(self) -> None:  # noqa: B027
         """Nothing to clean up, unless a world adds something."""
+
+    def play_as(self, name: str) -> Mapping[str, Tensors]:
+        # Other numbers than those that the world itself draws in this tick.
+        return self._scripted[name](self._state, Dice(~self._seeds, self._episode, self._ticks))
 
     def reset(self, seeds: Tensor) -> Mapping[str, Ready]:
         self._seeds = seeds.clone()

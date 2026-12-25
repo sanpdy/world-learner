@@ -1,0 +1,22 @@
+{
+  "environment": {
+    "worlds": 4096
+  },
+  "steps": 30000000,
+  "checkpoint_every": 3000000,
+  "opponents": {
+    "past": 16,
+    "share": 0.9,
+    "every": 1000000,
+    "habits": 2.0
+  },
+  "ppo": {
+    "ticks": 32,
+    "epochs": 4,
+    "batches": 16,
+    "rate": 0.0007,
+    "discount": 0.995,
+    "entropy": 0.02,
+    "hidden": [256, 256]
+  }
+}

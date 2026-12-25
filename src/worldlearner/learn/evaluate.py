@@ -1,14 +1,15 @@
 """Measuring a policy without teaching it."""
 
-import copy
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, cast
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import DenseEnv, Tensors
+from worldlearner.core import DenseEnv
+from worldlearner.core.spec import places
 
+from .players import Player, learned, seated
 from .policy import ActorCritic
 
 
@@ -20,9 +21,12 @@ class Played(NamedTuple):
     """For each group, what an agent earned on average from each reward term."""
     failed_worlds: int
     unfinished_worlds: int
+    scores: dict[str, list[float]]
+    """For each group of rivals: 1 for a win, 0.5 for a draw and 0 for a loss of each agent."""
+    seats: dict[str, list[tuple[int, int]]]
+    """The world and the slot of each agent, in the same order."""
 
 
-@torch.no_grad()
 def play(
     env: DenseEnv,
     policies: Mapping[str, ActorCritic],
@@ -31,27 +35,46 @@ def play(
     random: torch.Generator | None = None,
     limit: int = 100_000,
     after_step: Callable[[], None] = lambda: None,
-    others: torch.Generator | None = None,
+    others: Player | None = None,
 ) -> Played:
     """Play one episode in every world, and count every agent that took part.
 
-    Exactly one episode each, because stopping after a number of episodes would favour short ones.
     Without `random` the policies always choose the most likely action.
     With `others`, only one agent of each group follows its policy, in every world another slot. The
-    rest act at random and are not counted.
+    others play the rest, and are not counted.
+    """
+    player = learned(env, policies, random)
+    if others is None:
+        return watch(env, player, seeds, limit=limit, after_step=after_step)
+    who = {name: (_turns(env, group.slots) != 0).long() for name, group in env.spec.groups.items()}
+    counted = {name: value == 0 for name, value in who.items()}
+    player = seated([player, others], who)
+    return watch(env, player, seeds, limit=limit, after_step=after_step, counted=counted)
+
+
+def _turns(env: DenseEnv, slots: int) -> Tensor:
+    """0 for one agent in every world, which is in the next slot in the next world."""
+    worlds = torch.arange(env.num_worlds, device=env.device)[:, None]
+    return (torch.arange(slots, device=env.device) - worlds) % slots
+
+
+@torch.no_grad()
+def watch(
+    env: DenseEnv,
+    player: Player,
+    seeds: Tensor,
+    *,
+    limit: int = 100_000,
+    after_step: Callable[[], None] = lambda: None,
+    counted: Mapping[str, Tensor] | None = None,
+) -> Played:
+    """Let a player play one episode in every world, and count the agents that `counted` marks.
+
+    Exactly one episode each, because stopping after a number of episodes would favour short ones.
     `after_step` is called after the reset and after every step, for example to record the scene.
     """
-    device = next(iter(next(iter(policies.values())).parameters())).device
-    aimless = {name: copy.deepcopy(policy) for name, policy in policies.items()} if others else {}
-    for policy in aimless.values():
-        policy.forget()
     ready = env.reset(seeds.to(env.device))
     after_step()
-    chosen = {
-        name: torch.arange(env.num_worlds, device=env.device)[:, None] % group.slots
-        == torch.arange(group.slots, device=env.device)
-        for name, group in env.spec.groups.items()
-    }
     open_worlds = torch.ones(env.num_worlds, dtype=torch.bool, device=env.device)
     failed = 0
     reward = {k: torch.zeros_like(r.occupant, dtype=torch.float64) for k, r in ready.items()}
@@ -63,34 +86,29 @@ def play(
     earned = {k: part.sum((0, 1)) for k, part in parts.items()}
     returns: dict[str, list[float]] = {name: [] for name in ready}
     lengths: dict[str, list[int]] = {name: [] for name in ready}
+    scores: dict[str, list[float]] = {k: [] for k in ready if env.spec.groups[k].rivals}
+    seats: dict[str, list[tuple[int, int]]] = {name: [] for name in ready}
     for _ in range(limit):
-        actions: dict[str, Tensors] = {}
-        for name, now in ready.items():
-            seen = {k: v.to(device) for k, v in now.observation.items()}
-            mask = {k: v.to(device) for k, v in (now.action_mask or {}).items()}
-            sent = policies[name].to_env(policies[name].act(seen, mask, random).action)
-            if others:
-                rest = aimless[name].to_env(aimless[name].act(seen, mask, others).action)
-                for part, value in sent.items():
-                    mine = chosen[name].view(*chosen[name].shape, *[1] * (value.dim() - 2))
-                    sent[part] = value.where(mine.to(device), rest[part])
-            actions[name] = {k: v.to(env.device) for k, v in sent.items()}
-        step = env.step(actions)
+        step = env.step(player(ready))
         after_step()
         ready = step.ready
         error = (step.world_error != 0) & open_worlds
         failed += int(error.sum())
         for name, out in step.outcome.items():
-            counted = open_worlds[:, None] & (out.occupant >= 0)
-            if others:
-                counted = counted & chosen[name]
-            reward[name] += out.reward.where(counted, 0)
-            ticks[name] += counted
-            parts[name] += out.reward_terms.where(counted[..., None], 0)
-            ended = (out.terminated | out.truncated) & counted
+            here = open_worlds[:, None] & (out.occupant >= 0)
+            if counted:
+                here = here & counted[name]
+            reward[name] += out.reward.where(here, 0)
+            ticks[name] += here
+            parts[name] += out.reward_terms.where(here[..., None], 0)
+            ended = (out.terminated | out.truncated) & here
             over = ended & ~error[:, None]
             returns[name] += reward[name][over].tolist()
             lengths[name] += ticks[name][over].tolist()
+            seats[name] += cast("list[tuple[int, int]]", places(over))
+            if term := env.spec.groups[name].rivals:
+                won = parts[name][..., env.spec.groups[name].reward_terms.index(term)][over]
+                scores[name] += ((won.sign() + 1) / 2).tolist()
             earned[name] += parts[name][over].sum(0)
             parts[name].masked_fill_(ended[..., None], 0)
             reward[name].masked_fill_(ended, 0)
@@ -102,4 +120,4 @@ def play(
     for name, group in env.spec.groups.items():
         means = cast("list[float]", (earned[name] / max(1, len(returns[name]))).tolist())
         terms[name] = dict(zip(group.reward_terms, means, strict=True))
-    return Played(returns, lengths, terms, failed, int(open_worlds.sum()))
+    return Played(returns, lengths, terms, failed, int(open_worlds.sum()), scores, seats)

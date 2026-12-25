@@ -112,7 +112,7 @@ class MiniChess(TickWorld[State]):
             },
             action={"move": Discrete(tuple(f"{name(a)}-{name(b)}" for a, b in moves))},
             reward_terms=("win", "took"),
-            rivals=True,
+            rivals="win",
         )
         super().__init__(worlds, {"player": player}, _scene(), max_ticks=LONGEST, device=device)
 

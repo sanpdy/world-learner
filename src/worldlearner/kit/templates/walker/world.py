@@ -29,7 +29,7 @@ import torch
 from torch import Tensor
 
 from worldlearner.core import Continuous, Field, GroupSpec, Tensors
-from worldlearner.kit.physics import Physics
+from worldlearner.kit.physics import Physics, as_seen_by, heading_of, up_of
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -245,7 +245,7 @@ class Walker(TickWorld[State]):
         s.flags = s.flags + got
 
         # Fallen over, or the belly on the ground.
-        up = _up(s.place[:, 3:7])[:, 2:]
+        up = up_of(s.place[:, 3:7])[:, 2:]
         fell = (up < 0.5) | (s.place[:, 2:3] < 0.4 * self.high)
 
         jerk = (action - s.action).square().mean(1, keepdim=True)
@@ -271,13 +271,11 @@ class Walker(TickWorld[State]):
         turned = s.place[:, 3:7]
         dx, dy = s.flag_x - s.place[:, :1], s.flag_y - s.place[:, 1:2]
         far = torch.hypot(dx, dy).clamp(min=0.01)
-        w, x, y, z = (turned[:, i : i + 1] for i in range(4))
-        heading = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-        way = torch.atan2(dy, dx) - heading
+        way = torch.atan2(dy, dx) - heading_of(turned)
         balance = (
             s.place[:, 2:3] / self.high,
-            _up(turned),
-            _back(turned, s.speed[:, :3]),
+            up_of(turned),
+            as_seen_by(turned, s.speed[:, :3]),
             s.speed[:, 3:6] / 5,
         )
         joints = torch.stack([s.place[:, 7:] / self.reach, s.speed[:, 6:] / 10], 1)
@@ -296,18 +294,3 @@ class Walker(TickWorld[State]):
 
     def numbers(self, s: State, world: int) -> Sequence[float]:
         return float(s.flags[world]), float(torch.hypot(s.speed[world, 0], s.speed[world, 1]))
-
-
-def _back(turned: Tensor, way: Tensor) -> Tensor:
-    """A direction in the world, as the robot sees it. `turned` is its rotation, w first."""
-    w, around = turned[:, :1], -turned[:, 1:]
-    aside = 2 * torch.cross(around, way, dim=1)
-    seen: Tensor = way + w * aside + torch.cross(around, aside, dim=1)
-    return seen
-
-
-def _up(turned: Tensor) -> Tensor:
-    """Which way is up, as the robot sees it."""
-    up = torch.zeros_like(turned[:, 1:])
-    up[:, 2] = 1
-    return _back(turned, up)

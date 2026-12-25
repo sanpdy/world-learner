@@ -6,14 +6,15 @@ WorldLearner is a reinforcement learning framework in Python with its own deskto
 
 ![The Studio: a two-legged robot walking to a flag in the middle, runs on the left, settings on the right and learning curves below](.github/studio.png)
 
-> **Early development.** You can train agents and make your own 2D and 3D worlds today. A fighting game where agents learn from each other comes next.
+> **Early development.** You can make your own 2D and 3D worlds today, and train agents that act alone, together or against each other. Larger societies come next.
 
 ## What it does
 
-- **Make your own worlds.** Start from a small one that already trains: a jumping game, a walking robot, mini chess or a village. Edit its rules, and the Studio plays it again each time you save.
+- **Make your own worlds.** Start from a small one that already trains: a jumping game, a walking robot, a fight, robot sumo, mini chess, a puzzle or a village. Edit its rules, and the Studio plays it again each time you save.
 - **Watch learning happen.** Every checkpoint comes with a recorded episode you can play, pause and step through.
 - **Branch and compare.** Fork any checkpoint with new settings and see both learning curves side by side.
 - **Measure fairly.** Evaluations use starting positions that were never used in training, the same ones for every checkpoint.
+- **Let agents compete.** They learn by playing themselves and earlier versions of themselves. Then play any two against each other, or rate every checkpoint like chess players.
 - **Lose nothing.** Each run keeps its settings, seed and checkpoints. Training continues when the Studio closes, and can be resumed after a crash.
 - **Use it your way.** Windows and Linux, CPU or NVIDIA GPU, Studio or command line.
 
@@ -45,16 +46,19 @@ This makes a small game and opens it in the Studio. Everything about it is in on
 
 Press **Start Run** to teach the agent.
 
-There are four worlds to start from. Choose one in the Studio, or with `wl new my_world --from walker`:
+There are seven worlds to start from. Choose one in the Studio, or with `wl new my_world --from walker`:
 
 | Template | What it is |
 | --- | --- |
 | `runner` | 2D: one agent collects gems on ledges and avoids falling rocks |
 | `walker` | 3D with real physics: a robot learns to walk to flags, on 2, 4, 6 or 8 legs |
+| `duel` | 2D, one against one: two fighters strike, guard, throw and learn from each other |
+| `sumo` | 3D with real physics, one against one: robots push each other out of a ring |
 | `minichess` | Turn by turn: chess on a small board, learned by playing against itself |
+| `crates` | A puzzle: push every crate onto a mark, in levels that are new each time |
 | `village` | A society: farmers and woodcutters trade to survive, have children and grow old |
 
-The runner and the village train well on a CPU. The walker and mini chess use an NVIDIA GPU if there is one.
+The runner and the village train well on a CPU. The others use an NVIDIA GPU if there is one.
 
 ## Command line
 
@@ -67,6 +71,8 @@ Everything in the Studio also works from a terminal:
 | `uv run wl train my_world` | Train a new run, also with `cartpole` |
 | `uv run wl runs` | List your runs |
 | `uv run wl evaluate last` | Measure the newest run, next to an agent that acts at random |
+| `uv run wl evaluate last --against expert` | Play matches against one of the world's own players, or `random`, or any other run |
+| `uv run wl rate last` | Rate every checkpoint by letting them play each other |
 | `uv run wl fork last --set ppo.rate=0.0005` | Branch off with a changed setting |
 | `uv run wl resume last` | Continue a run that was stopped |
 | `uv run wl doctor` | Show what your computer can do |

@@ -106,9 +106,33 @@ class Physics:
         ]
 
 
+def as_seen_by(rotation: Tensor, direction: Tensor) -> Tensor:
+    """A direction in the world, `[..., 3]`, from the point of view of a body with this rotation."""
+    w, around = rotation[..., :1], -rotation[..., 1:]
+    aside = 2 * torch.cross(around, direction, dim=-1)
+    seen: Tensor = direction + w * aside + torch.cross(around, aside, dim=-1)
+    return seen
+
+
+def up_of(rotation: Tensor) -> Tensor:
+    """Which way is up, as a body with this rotation sees it: `[..., 3]`. Upright is 0, 0, 1."""
+    up = torch.zeros_like(rotation[..., 1:])
+    up[..., 2] = 1
+    return as_seen_by(rotation, up)
+
+
+def heading_of(rotation: Tensor) -> Tensor:
+    """The compass direction that a body faces, in radians: `[..., 1]`."""
+    w, x, y, z = rotation[..., None].unbind(-2)
+    return torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+
+
 class _Cpu:
     def __init__(self, model: Any, worlds: int, repeats: int, device: torch.device) -> None:
         threads = min(worlds, 4, os.cpu_count() or 1) if worlds > 1 else 0
+        # Otherwise MuJoCo puts everything back to the start when the numbers go out of hand, and
+        # nobody would notice. MuJoCo Warp never does that, and does not know the flag.
+        model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_AUTORESET)
         self._model, self._repeats = model, repeats
         self._data = [mujoco.MjData(model) for _ in range(max(1, threads))]
         self._rollout = rollout.Rollout(nthread=threads)
@@ -131,9 +155,9 @@ class _Cpu:
 class _Gpu:
     def __init__(self, model: Any, worlds: int, repeats: int, device: torch.device) -> None:
         warp: Any = import_module("warp")
-        mujoco_warp: Any = import_module("mujoco_warp")
-        warp.config.quiet = True
+        warp.config.quiet = True  # before anything else, or it prints about itself
         warp.init()
+        mujoco_warp: Any = import_module("mujoco_warp")
         self._warp = warp
         with warp.ScopedDevice(warp.device_from_torch(torch.zeros(0, device=device).device)):
             there: Any = mujoco_warp.put_model(model)

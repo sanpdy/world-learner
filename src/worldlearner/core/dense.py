@@ -5,7 +5,7 @@ until the next `step`; whoever wants to keep one copies it.
 """
 
 from collections.abc import Mapping
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import torch
 from torch import Tensor
@@ -69,3 +69,12 @@ class DenseEnv(Protocol):
 
     def step(self, actions: Mapping[str, Tensors]) -> Step: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class HasScripted(Protocol):
+    """An environment that comes with players of its own, as `EnvSpec.scripted` lists them."""
+
+    def play_as(self, name: str) -> Mapping[str, Tensors]:
+        """What this player would do now, in every slot of every world."""
+        ...

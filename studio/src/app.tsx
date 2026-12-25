@@ -50,6 +50,7 @@ export function App() {
   const [speed, setSpeed] = useKept("speed", 1);
   const [loop, setLoop] = useKept("loop", true);
   const [follow, setFollow] = useKept("follow", true);
+  const [flat, setFlat] = useKept("flat", false);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
   const [window_, setWindow] = useState<"palette" | "keys" | "world" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
@@ -203,6 +204,7 @@ export function App() {
     { menu: "View", label: "Inspector", checked: panels.right, run: () => setPanels({ ...panels, right: !panels.right }) },
     { menu: "View", label: "Lower panel", checked: panels.lower, run: () => setPanels({ ...panels, lower: !panels.lower }) },
     { menu: "View", label: "Follow the agent", keys: "L", checked: follow, apart: true, run: () => setFollow(!follow) },
+    { menu: "View", label: "Flat drawing", keys: "D", checked: flat, run: () => setFlat(!flat) },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: playing ? "Pause" : "Play", keys: "Space", run: () => setPlaying(!playing) },
     { menu: "Playback", label: "Restart", keys: "R", run: () => frame.current && view.current?.seek(replay!.frames[0]!.tick) },
@@ -258,7 +260,7 @@ export function App() {
           replay={replay}
           hint={building ? "Playing the world for the first time" : hint(run, runs, watched)}
           caption={building ? playedBy(building, preview) : caption(run, watched, picked)}
-          {...{ playing, speed, loop, follow, setPlaying, view, frame }}
+          {...{ playing, speed, loop, follow, flat, setPlaying, view, frame }}
         />
         {panels.right &&
           (mode === "Build" ? (
@@ -272,7 +274,9 @@ export function App() {
               onEvaluate={(body) =>
                 void act("Evaluating", () => post(`/runs/${run!.id}/evaluate`, { ...body, step: watched! }))
               }
-              evaluating={jobs.some((job) => job.run === selected && job.state === "running" && job.command.startsWith("wl evaluate"))}
+              onRate={() => void act("Rating the Checkpoints", () => post(`/runs/${run!.id}/rate`, { games: 40 }))}
+              others={(runs ?? []).filter((other) => other.id !== selected && other.step > 0 && other.world === entry?.world)}
+              evaluating={jobs.some((job) => job.run === selected && job.state === "running" && /^wl (evaluate|rate)/.test(job.command))}
             />
           ))}
         <section className="bottom">
@@ -355,6 +359,7 @@ function playedBy(world: string, preview: Preview | null): string {
   if (preview?.problems.length && !player) return `${world}, the last version that worked`;
   if (!player) return world;
   if (player.run) return `${world} as it is now, played by ${player.name} from step ${whole(player.step)}`;
+  if (player.name) return `${world} as it is now, played by its own ${player.name}`;
   return `${world} as it is now, played at random`;
 }
 
@@ -434,12 +439,14 @@ function Stage(props: {
   speed: number;
   loop: boolean;
   follow: boolean;
+  flat: boolean;
   setPlaying: (playing: boolean) => void;
   view: React.RefObject<Viewport | null>;
   frame: React.RefObject<Frame | null>;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const hud = useRef<HTMLSpanElement>(null);
+  const bars = useRef<HTMLDivElement>(null);
   const seek = useRef<HTMLInputElement>(null);
   const { replay, view, frame, setPlaying } = props;
   const now = useRef(replay);
@@ -453,13 +460,14 @@ function Stage(props: {
     viewport.onDraw = (shown, cost) => {
       frame.current = shown;
       if (seek.current && shown) seek.current.value = String(shown.tick);
+      if (bars.current) drawBars(bars.current, now.current, shown);
       const time = performance.now();
       if (viewport.playing && time - written < 125) return; // text at eight times a second
       written = time;
       const scene = now.current?.scene;
       if (hud.current)
         hud.current.textContent =
-          shown && scene ? `${scene.numbers.map(([name], i) => `${name} ${+shown.numbers[i]!.toFixed(2)}, `).join("")}tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
+          shown && scene ? `${scene.numbers.map(([name], i) => `${name.replaceAll("_", " ")} ${+shown.numbers[i]!.toFixed(2)}, `).join("")}tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
       const place = document.getElementById("cost");
       if (place) place.textContent = `drawn in ${cost.toFixed(1)} ms`;
     };
@@ -474,10 +482,12 @@ function Stage(props: {
     if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow });
     view.current?.wake();
   }, [props.speed, props.loop, props.follow, view]);
+  useEffect(() => view.current?.drawFlat(props.flat), [props.flat, view]);
 
   return (
     <section className="stage" aria-label="Viewport">
       <canvas ref={canvas} aria-label="The agent in its world" role="img" />
+      <div className="bars" ref={bars} aria-hidden />
       {replay ? (
         <div className="hud">
           <span>{props.caption}</span>
@@ -500,6 +510,33 @@ function Stage(props: {
       )}
     </section>
   );
+}
+
+/** The energy of up to four agents, on top of the picture. The Play panel has the same as text. */
+function drawBars(place: HTMLElement, replay: Replay | null, shown: Frame | null) {
+  const rows: { name: string; value: string; low: number; high: number; now: number }[][] = [];
+  if (replay && shown)
+    shown.kind.forEach((kind, i) => {
+      const values = replay.scene.kinds[kind]?.values ?? [];
+      if (values.length) rows.push(values.map(([value, low, high], v) => ({ name: replay.scene.kinds[kind]!.name, value, low, high, now: shown.values[i * replay.width + v] ?? 0 })));
+    });
+  if (rows.length > 4) rows.length = 0;
+  const built = rows.map((row, i) => `${row[0]!.name} ${i + 1}: ${row.map(({ value }) => value).join(", ")}`).join("; ");
+  if (place.dataset.built !== built) {
+    place.dataset.built = built;
+    place.replaceChildren(
+      ...rows.map((row, i) => {
+        const block = document.createElement("div");
+        block.append(rows.length > 1 ? `${row[0]!.name} ${i + 1}` : row[0]!.name);
+        for (const { value } of row) block.append(Object.assign(document.createElement("i"), { title: value }));
+        return block;
+      }),
+    );
+  }
+  place.querySelectorAll("i").forEach((bar, k) => {
+    const { low, high, now } = rows.flat()[k]!;
+    bar.style.setProperty("--v", String(Math.max(0, Math.min(1, (now - low) / (high - low)))));
+  });
 }
 
 function Timeline(props: {
@@ -560,12 +597,17 @@ function Curves({ known, watched, onStep }: { known: Known[]; watched: number | 
   if (!known.length) return <p className="note">Curves appear here while a Run trains.</p>;
   const end = Math.max(...known.map(({ detail, metrics }) => Math.max(Number(detail.config.steps ?? 1), metrics.steps.at(-1) ?? 0)));
   const groups = Object.keys(known[0]!.detail.world?.groups ?? {});
+  const opponents = (group: string) => {
+    const start = `${group}/score_against_`;
+    const found = new Set(known.flatMap(({ metrics }) => Object.keys(metrics.series).filter((name) => name.startsWith(start))));
+    return ["random", ...(known[0]!.detail.world?.scripted ?? [])].filter((who) => found.has(start + who));
+  };
   const wanted = [
     ...groups.flatMap((group) => [
       // Rivals always break even among themselves, so that curve would be flat.
-      known.some(({ metrics }) => metrics.series[`${group}/against_random`])
-        ? [`${group}/against_random`, "Return against random play"]
-        : [`${group}/return`, "Return per episode, while exploring"],
+      ...(opponents(group).length
+        ? opponents(group).map((who) => [`${group}/score_against_${who}`, `Won against ${who === "random" ? "random play" : `the ${who}`} (1 is always)`])
+        : [[`${group}/return`, "Return per episode, while exploring"]]),
       [`${group}/length`, "Episode length in ticks"],
       [`${group}/entropy`, "Entropy: how undecided it is"],
     ]),
@@ -601,15 +643,18 @@ function Results(props: {
         .map(([group, returns]) => ({ detail, evaluation, group, returns })),
     ),
   );
-  if (!rows.length)
+  const rated = props.known.filter(({ detail }) => detail.ratings);
+  if (!rows.length && !rated.length)
     return <p className="note">Nothing is measured yet. Choose a Checkpoint on the timeline and evaluate it on the right.</p>;
-  const rivals = rows.some(({ evaluation }) => evaluation.compared?.["against random"]);
+  const rivals = rows.some(({ evaluation, group }) => evaluation.scores?.[group]);
+  const won = (score: number | undefined) => (score === undefined ? "" : `${whole(100 * score)}%`);
   rows.sort((a, b) => b.evaluation.step - a.evaluation.step || a.detail.id.localeCompare(b.detail.id));
   return (
-    <table>
+    <>
+      {rows.length > 0 && <div className={rated.length > 0 ? "some" : undefined}><table>
       <thead>
         <tr>
-          {["Run", "Checkpoint", "Agents", "Average return", "All at random", ...(rivals ? ["Against random"] : []), "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
+          {["Run", "Checkpoint", "Agents", ...(rivals ? ["Opponent", "Won"] : []), "Average return", "All at random", "Spread", "Lowest", "Highest", "Agents measured", "Seed", "Actions", "Replays"].map((h) => (
             <th key={h}>{h}</th>
           ))}
         </tr>
@@ -624,11 +669,21 @@ function Results(props: {
             <td>{detail.name}</td>
             <td>{whole(evaluation.step)}</td>
             <td>{group}</td>
+            {rivals && <td>{evaluation.against || "itself"}</td>}
+            {rivals && (
+              <td>
+                {evaluation.against
+                  ? won(evaluation.scores?.[group] && mean(evaluation.scores[group]))
+                  : Object.entries(evaluation.compared ?? {})
+                      .filter(([way, found]) => way.startsWith("against ") && found[group]?.score !== undefined)
+                      .map(([way, found]) => `${way.slice(8)} ${won(found[group]!.score)}`)
+                      .join(", ")}
+              </td>
+            )}
             <td>
               <b>{mean(returns).toFixed(1)}</b>
             </td>
             <td>{evaluation.compared?.random?.[group]?.return.toFixed(1)}</td>
-            {rivals && <td>{evaluation.compared?.["against random"]?.[group]?.return.toFixed(1)}</td>}
             <td>{spread(returns).toFixed(1)}</td>
             <td>{Math.min(...returns).toFixed(1)}</td>
             <td>{Math.max(...returns).toFixed(1)}</td>
@@ -650,7 +705,38 @@ function Results(props: {
           </tr>
         ))}
       </tbody>
-    </table>
+    </table></div>}
+      {rated.length > 0 && <Strength known={rated} watched={props.watched} />}
+    </>
+  );
+}
+
+/** How strong the Checkpoints are, as ratings like those of chess players. */
+function Strength({ known, watched }: { known: Known[]; watched: number | null }) {
+  const lines: Line[] = known.map(({ detail }, i) => {
+    const own = detail.ratings!.players.filter((p) => p.run === detail.id).sort((a, b) => a.step! - b.step!);
+    return { label: detail.name, color: SERIES[i]!, steps: own.map((p) => p.step!), values: own.map((p) => p.rating) };
+  });
+  const end = Math.max(1, ...lines.flatMap((line) => line.steps));
+  const first = known[0]!.detail;
+  const players = [...first.ratings!.players].sort((a, b) => b.rating - a.rating);
+  const top = Math.max(1, ...players.map((p) => p.rating));
+  return (
+    <div className="columns strength">
+      <Chart title="Strength: 200 points more win three times out of four" lines={lines} end={end} step={watched} zero onStep={() => {}} />
+      <div>
+        <h2>
+          Ratings in {first.name} ({first.ratings!.games} games for each pair)
+        </h2>
+        {players.map((p) => (
+          <div className="meter" key={`${p.name}${p.run}`}>
+            <span>{p.run === first.id ? `Checkpoint ${whole(p.step!)}` : p.name}</span>
+            <i style={{ "--v": Math.max(0, p.rating / top) } as React.CSSProperties} />
+            <output>{whole(p.rating)}</output>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -905,28 +991,58 @@ function Inspector(props: {
   onFork: () => void;
   onStop: () => void;
   onResume: (() => void) | undefined;
-  onEvaluate: (body: { episodes: number; seed: number; record: number }) => void;
+  onEvaluate: (body: { episodes: number; seed: number; record: number; against: string }) => void;
+  /** Rate all Checkpoints, if this is a game of one against one. */
+  onRate: () => void;
+  /** Other Runs of the same world, whose agents can be opponents. */
+  others: Entry[];
 }) {
   const { run, watched } = props;
-  const [form, setForm] = useState({ episodes: 100, seed: 0, record: 3 });
+  const [form, setForm] = useState({ episodes: 100, seed: 0, record: 3, against: "" });
   if (!run) return <aside className="panel right" aria-label="Inspector" />;
   const count = Object.keys(props.changes).length;
   const error = run.events.at(-1)?.error;
+  const rivals = Object.values(run.world?.groups ?? {}).filter((group) => group.rivals);
+  const opponents: [string, string][] = [
+    ["", "itself"],
+    ["random", "random play"],
+    ...(run.world?.scripted ?? []).map((name): [string, string] => [name, `the ${name}`]),
+    ...run.checkpoints.map((step): [string, string] => [`${run.id}@${step}`, `Checkpoint ${whole(step)}`]),
+    ...props.others.map((other): [string, string] => [`${other.id}@${other.step}`, `${other.name} at ${whole(other.step)}`]),
+  ];
+  const against = opponents.some(([value]) => value === form.against) ? form.against : "";
   return (
     <aside className="panel right" aria-label="Inspector">
       {props.mode === "Evaluate" ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            props.onEvaluate(form);
+            props.onEvaluate({ ...form, against });
           }}
         >
           <div className="action">
             <button className="primary" disabled={props.busy || props.evaluating || watched === null}>
               {props.evaluating ? "Evaluating" : "Evaluate this Checkpoint"}
             </button>
+            {rivals.length === 1 && rivals[0]!.slots === 2 && (
+              <button type="button" disabled={props.busy || props.evaluating || watched === null} title="Checkpoints from the whole Run play each other and everybody else" onClick={props.onRate}>
+                Rate all
+              </button>
+            )}
           </div>
           <h2>Evaluation</h2>
+          {rivals.length > 0 && (
+            <label className="setting">
+              <span>opponent</span>
+              <select value={against} onChange={(e) => setForm({ ...form, against: e.target.value })}>
+                {opponents.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {(["episodes", "seed", "record"] as const).map((name) => (
             <label className="setting" key={name}>
               <span>{name === "record" ? "episodes to record" : name}</span>

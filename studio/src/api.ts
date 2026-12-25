@@ -11,6 +11,8 @@ export interface Entry {
   status: Status;
   step: number;
   parent: string | null;
+  /** The name of its world. */
+  world: string;
 }
 
 export interface Job {
@@ -32,8 +34,19 @@ export interface Evaluation {
   failed_worlds: number;
   unfinished_worlds: number;
   replays: string[];
+  /** For rivals, 1 for each win, 0.5 for a draw and 0 for a loss. */
+  scores?: Record<string, number[]>;
+  /** Who the opponent was in a match, or "" if all of them followed the same policy. */
+  against?: string;
   /** The same starts, with actions chosen in other ways. Older evaluations have none. */
-  compared?: Record<string, Record<string, { return: number }>>;
+  compared?: Record<string, Record<string, { return: number; score?: number }>>;
+}
+
+export interface Ratings {
+  time: string;
+  /** For each pair. */
+  games: number;
+  players: { name: string; run: string | null; step: number | null; rating: number }[];
 }
 
 export interface ReplayFile {
@@ -48,6 +61,8 @@ export interface Group {
   observation: Record<string, { shape: number[]; meaning: string }>;
   action: Record<string, { options?: string[]; size?: number; low?: number; high?: number }>;
   reward_terms: string[];
+  /** The reward for winning, if they play against each other. */
+  rivals?: string;
 }
 
 export interface Detail {
@@ -58,13 +73,14 @@ export interface Detail {
   status: Status;
   parent: { run: string; step: number } | null;
   config: Config;
-  world: { name: string; max_ticks: number | null; groups: Record<string, Group> } | null;
+  world: { name: string; max_ticks: number | null; groups: Record<string, Group>; scripted?: string[] } | null;
   provenance: Config;
   /** Whether the world still has the rules that this Run learned. */
   code: "installed" | "same" | "changed" | "gone";
   events: { kind: string; time: string; step: number; error?: string }[];
   checkpoints: number[];
   evaluations: Evaluation[];
+  ratings: Ratings | null;
   replays: ReplayFile[];
 }
 

@@ -7,6 +7,7 @@ computer, which stops DNS rebinding, and an Origin must be the Studio's own.
 
 import hmac
 import math
+import re
 import secrets
 import socket
 import webbrowser
@@ -142,6 +143,7 @@ def make_app(
             "events": run.events(),
             "checkpoints": [checkpoint.step for checkpoint in run.checkpoints()],
             "evaluations": run.evaluations(),
+            "ratings": run.ratings(),
             "replays": [_replay(path) for path in run.replays()],
         }
 
@@ -186,7 +188,29 @@ def make_app(
         if not 1 <= episodes <= 10_000 or not 0 <= record <= 100:
             raise ValueError("episodes must be 1 to 10,000, and record 0 to 100")
         step, seed = _need(given, "step", int), _need(given, "seed", int)
-        return jobs.evaluate(run_of(request).id, step, episodes, seed, record).describe()
+        against = rival(given["against"]) if given.get("against") else ""
+        run = run_of(request).id
+        return jobs.evaluate(run, step, episodes, seed, record, against).describe()
+
+    def rate(request: Request, given: Mapping[str, Any]) -> Any:
+        games, others = _need(given, "games", int), given.get("others", [])
+        if not 2 <= games <= 1000:
+            raise ValueError("games must be 2 to 1,000")
+        if not isinstance(others, list):
+            raise ValueError("others must be a list")
+        met = [rival(who) for who in cast("list[Any]", others)]
+        return jobs.rate(run_of(request).id, games, met).describe()
+
+    def rival(who: Any) -> str:
+        """Checked here, because it becomes an argument of a command."""
+        if not isinstance(who, str):
+            raise ValueError("an opponent must be a name")
+        run, at, step = who.rpartition("@")
+        if at and run in {entry.id for entry in runs.entries(root)} and step.isdecimal():
+            return who
+        if not at and re.fullmatch(r"[A-Za-z]\w*", who):
+            return who
+        raise LookupError(f"there is no opponent {who}")
 
     one_run = "/api/runs/{run}"
     routes: list[Route | Mount] = [
@@ -203,6 +227,7 @@ def make_app(
         Route(one_run + "/resume", _change(resume), methods=["POST"]),
         Route(one_run + "/stop", _change(stop), methods=["POST"]),
         Route(one_run + "/evaluate", _change(evaluate), methods=["POST"]),
+        Route(one_run + "/rate", _change(rate), methods=["POST"]),
     ]
     if STATIC.is_dir():
         routes.append(Mount("/", StaticFiles(directory=STATIC, html=True)))

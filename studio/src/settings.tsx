@@ -43,9 +43,10 @@ export function Settings({ original, changes, onChange }: Props) {
     run: "Length and saving",
     environment: "World",
     ppo: "Learning (PPO)",
+    opponents: "Opponents while learning",
     reward_weights: "Reward weights",
   };
-  const first = ["reward_weights", "environment", "run", "ppo"];
+  const first = ["reward_weights", "environment", "run", "opponents", "ppo"];
   const ordered = [...groups].sort(([a], [b]) => first.indexOf(a) - first.indexOf(b));
   return ordered.map(([group, names]) => (
     <section key={group}>

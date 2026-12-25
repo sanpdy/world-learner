@@ -9,6 +9,7 @@ from torch import Tensor
 
 from worldlearner.core import DenseEnv, GroupSpec, Outcome, Ready, Step, Tensors
 
+from .opponents import Opponents, Opposition
 from .policy import ActorCritic
 
 
@@ -69,11 +70,13 @@ class Collector:
         ticks: int,
         seeds: Tensor,
         random: torch.Generator,
+        opponents: Opponents | None = None,
     ) -> None:
         self.env, self.policies, self.ticks = env, policies, ticks
         self._weights, self._random = weights, random
         self._device = random.device
         self._ready = self._here(env.reset(seeds.to(env.device)))
+        self.opposition = Opposition(env, opponents, policies, random) if opponents else None
         self.tallies = {
             name: Tally((env.num_worlds, group.slots), self._device)
             for name, group in env.spec.groups.items()
@@ -119,10 +122,11 @@ class Collector:
                 _put(kept.action, tick, choice.action, self.ticks)
                 kept.log_prob[tick], kept.value[tick] = choice.log_prob, choice.value
                 kept.acted[tick] = ready.active
-                actions[name] = {
-                    part: value.to(self.env.device)
-                    for part, value in policy.to_env(choice.action).items()
-                }
+                sent = policy.to_env(choice.action)
+                if self.opposition and self.opposition.group == name:
+                    sent = self.opposition.replace(self._ready, sent)
+                    kept.acted[tick] &= self.opposition.learns
+                actions[name] = {part: value.to(self.env.device) for part, value in sent.items()}
             self._keep(tick, self.env.step(actions))
         for name, ready in self._ready.items():
             self._kept[name].last_value = self.policies[name].value(ready.observation)
@@ -142,9 +146,13 @@ class Collector:
             _put(kept.successor, tick, out.successor, self.ticks)
             # Reported as the world pays it, so that changing the weights keeps it comparable.
             present = out.occupant >= 0
-            ended = out.terminated | out.truncated
+            if self.opposition and self.opposition.group == name:
+                present = present & self.opposition.learns
+            ended = (out.terminated | out.truncated) & present
             self.tallies[name].add(out.reward.where(~failed, 0), present, ended, failed)
         self._ready = self._here(step.ready)
+        if self.opposition:
+            self.opposition.next(step.world_ended.to(self._device))
 
 
 def _put(store: dict[str, Tensor], tick: int, values: Tensors, ticks: int) -> None:

@@ -113,6 +113,38 @@ def test_a_run_is_trained_evaluated_and_forked(tmp_path: Path) -> None:
     assert api.post(f"/api/runs/{run}/stop").status_code == 409
 
 
+def test_rivals_play_matches_and_are_rated(tmp_path: Path) -> None:
+    templates.copy("duel", tmp_path / "duel")
+    api = Api(tmp_path)
+    small = SMALL | {"environment.worlds": 8, "environment.settings.seconds": 1}
+    given = {"preset": "duel", "seed": 0, "changes": small | {"ppo.ticks": 16}}
+    run = api.post("/api/runs", json=given).json()["id"]
+    path = f"/api/runs/{run}"
+    wait_for(lambda: api.get(path).json()["status"] == Status.FINISHED)
+    about = api.get(path).json()
+    assert about["world"]["scripted"] == ["novice", "brawler", "expert"]
+    assert about["world"]["groups"]["fighter"]["rivals"] == "won"
+    assert about["ratings"] is None
+    assert [entry["world"] for entry in api.get("/api/runs").json()["runs"]] == ["duel"]
+
+    body = {"step": about["checkpoints"][-1], "episodes": 4, "seed": 0, "record": 0}
+    for wrong in ("--root=/", "nobody@1", f"{run}@x", 3):
+        answer = api.post(f"{path}/evaluate", json=body | {"against": wrong})
+        assert answer.status_code in (400, 404), wrong
+    assert api.post(f"{path}/evaluate", json=body | {"against": f"{run}@0"}).status_code == 200
+    assert api.post(f"{path}/rate", json={"games": 1}).status_code == 400
+    assert api.post(f"{path}/rate", json={"games": 2, "others": [f"{run}@0"]}).status_code == 200
+    wait_for(lambda: api.get(path).json()["evaluations"] and api.get(path).json()["ratings"])
+    about = api.get(path).json()
+    assert about["evaluations"][0]["against"] == "duel at 0"
+    assert about["ratings"]["players"][0] == {
+        "name": "random",
+        "run": None,
+        "step": None,
+        "rating": 0.0,
+    }
+
+
 def test_mistakes_are_explained(tmp_path: Path) -> None:
     api = Api(tmp_path)
     new: dict[str, Any] = {"preset": "cartpole", "seed": 0}

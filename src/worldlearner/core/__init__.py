@@ -3,7 +3,7 @@
 from .adapters import DenseAsEvents, SingleAgent, SingleStep
 from .config import BadConfig, build
 from .conformance import Problem, Report, check_dense, check_events
-from .dense import DenseEnv, Outcome, Ready, Step
+from .dense import DenseEnv, HasScripted, Outcome, Ready, Step
 from .events import Decision, EventEnv, Events, Life, Refusal, Reply, Resolution, Result
 from .registry import blame, complete, environment, find, forget, make
 from .seeds import seeds
@@ -22,6 +22,7 @@ __all__ = [
     "Events",
     "Field",
     "GroupSpec",
+    "HasScripted",
     "Life",
     "Outcome",
     "Problem",

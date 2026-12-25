@@ -99,10 +99,33 @@ def _parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument("--episodes", type=int, default=100)
     evaluate.add_argument(
-        "--sample", action="store_true", help="draw actions as in training, and not the most likely"
+        "--sample",
+        action=argparse.BooleanOptionalAction,
+        help="draw actions as in training, and not the most likely (default: only for rivals)",
     )
     evaluate.add_argument(
         "--record", type=int, default=0, metavar="N", help="keep the first N episodes as replays"
+    )
+    evaluate.add_argument(
+        "--against",
+        default="",
+        metavar="WHO",
+        help="play matches with random, a scripted player of the world, or RUN@STEP",
+    )
+    rate = command(
+        "rate",
+        _rate,
+        "Let the Checkpoints of a Run play each other and everybody else, and rate them.",
+        *("run", "seed", "root"),
+    )
+    rate.add_argument("--games", type=int, default=40, help="for each pair (default: 40)")
+    rate.add_argument(
+        "--with",
+        dest="others",
+        action="append",
+        default=[],
+        metavar="RUN@STEP",
+        help="somebody else who takes part. Can be repeated",
     )
     command("runs", _runs, "List the recorded Runs, newest first.", "root")
     copying = command("copy", _copy, "Copy a Run into another folder of Runs.", "run", "root")
@@ -248,18 +271,22 @@ def _evaluate(arguments: argparse.Namespace) -> int:
         sample=arguments.sample,
         record=arguments.record,
         compare=True,
+        against=_rival(arguments, arguments.against),
     )
-    own = "sampled" if arguments.sample else "most likely"
+    own = "sampled" if results["sample"] else "most likely"
     ways = {own: launch.summary(results), **results["compared"]}
     for group, returns in results["returns"].items():
-        print(f"{group}: {len(returns)} agents at step {results['step']:,}")
+        met = f" against {results['against']}" if results["against"] else ""
+        print(f"{group}: {len(returns)} agents at step {results['step']:,}{met}")
         rows = [(way, found[group]) for way, found in ways.items() if group in found]
         terms = list(results["terms"][group])
-        print(_row("actions", ["return", "spread", "lowest", "ticks", *terms]))
+        wins = ["score"] if group in results["scores"] else []
+        print(_row("actions", [*wins, "return", "spread", "lowest", "ticks", *terms]))
         for way, row in rows:
             main = [f"{row[k]:.1f}" for k in ("return", "spread", "lowest")]
             paid = [f"{row['terms'][term]:.2f}" for term in terms]
-            print(_row(way, [*main, f"{row['ticks']:.0f}", *paid]))
+            score = [f"{100 * row['score']:.0f} %"] if wins else []
+            print(_row(way, [*score, *main, f"{row['ticks']:.0f}", *paid]))
     for name in results["replays"]:
         print(run.folder / "replays" / name)
     for problem in ("failed_worlds", "unfinished_worlds"):
@@ -268,8 +295,35 @@ def _evaluate(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _rate(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import launch
+
+    _use_few_threads()
+    run = _find_run(arguments)
+    others = [_rival(arguments, who) for who in arguments.others]
+    if wrong := [who for who in others if isinstance(who, str)]:
+        raise ValueError(f"{wrong[0]} takes part anyway, or is not of the form RUN@STEP")
+    met = [who for who in others if not isinstance(who, str)]
+    results = launch.rate(run, games=arguments.games, others=met, seed=arguments.seed)
+    for player in sorted(results["players"], key=lambda player: -player["rating"]):
+        print(f"{player['rating']:>6.0f}  {player['name']}")
+    return 0
+
+
+def _rival(arguments: argparse.Namespace, who: str) -> "str | tuple[Run, Checkpoint]":
+    """RUN@STEP as a Checkpoint, and every other name as it is."""
+    wanted, at, step = who.rpartition("@")
+    if not at:
+        return who
+    if not step.isdecimal():
+        raise ValueError(f"{who!r} is not of the form RUN@STEP")
+    found = argparse.Namespace(root=arguments.root, run=wanted, checkpoint=int(step))
+    run = _find_run(found)
+    return run, _find_checkpoint(run, found)
+
+
 def _row(label: str, cells: Sequence[str]) -> str:
-    return f"  {label:<14}" + "".join(f" {cell:>9}" for cell in cells)
+    return f"  {label:<16}" + "".join(f" {cell:>9}" for cell in cells)
 
 
 def _use_few_threads() -> None:
