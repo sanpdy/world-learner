@@ -95,6 +95,9 @@ IF IT DOES NOT LEARN
 - "most likely" much worse than "sampled": it gets stuck where both ways look the same. Tell it more
   about what happened before, or train longer.
 - It scores well but only knows its own levels: make far more of them, and try others.
+- It learns slowly, from numbers rather than from a board: set ppo.normalize to true, ppo.activation
+  to "elu" and ppo.policy_change to 0.01. That helped most templates. But policy_change stopped the
+  puzzle in crates from learning at all, so compare.
 - Everything else: more worlds and steps first (they are cheap), then ppo.rate, then ppo.discount.
   1 / (1 - discount) is how many ticks ahead it looks.
 

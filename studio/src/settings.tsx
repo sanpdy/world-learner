@@ -27,6 +27,9 @@ function parse(text: string, before: Json): Json {
 
 const show = (value: Json) => value === null ? "" : (typeof value === "string" ? value : JSON.stringify(value));
 
+/** Settings with only a few possible values. */
+const CHOICES: Record<string, string[]> = { "ppo.activation": ["tanh", "elu"] };
+
 interface Props {
   original: Flat;
   changes: Flat;
@@ -64,6 +67,10 @@ export function Settings({ original, changes, onChange }: Props) {
             <span>{name.replace(/^\w+\.(settings\.)?/, "").replaceAll("_", " ")}</span>
             {typeof original[name] === "boolean" ? (
               <input type="checkbox" checked={value === true} onChange={(e) => set(String(e.target.checked))} />
+            ) : CHOICES[name] ? (
+              <select value={show(value)} onChange={(e) => set(e.target.value)}>
+                {CHOICES[name].map((choice) => <option key={choice}>{choice}</option>)}
+              </select>
             ) : (
               <input value={show(value)} placeholder="automatic" spellCheck={false} onChange={(e) => set(e.target.value)} />
             )}

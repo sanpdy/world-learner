@@ -47,6 +47,10 @@ def _convert(kind: Any, value: Any, where: str) -> Any:
     if origin is dict and isinstance(value, Mapping):
         pairs = typing.cast("Mapping[str, Any]", value)
         return {str(k): _convert(arguments[1], v, f"{where}.{k}") for k, v in pairs.items()}
+    if origin is typing.Literal:
+        if value in arguments:
+            return value
+        raise BadConfig(f"{where} must be {' or '.join(map(repr, arguments))}, not {value!r}")
     if kind is Any:
         return value
     if kind is float and isinstance(value, int) and not isinstance(value, bool):

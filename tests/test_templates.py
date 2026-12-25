@@ -1,5 +1,6 @@
 """The rules of the templates, checked move by move against simple versions of them."""
 
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -184,6 +185,20 @@ def test_sumo_is_fair_and_decided_by_the_ring(tmp_path: Path) -> None:
     assert won[3].tolist() == [0, 0]
     assert slow[3].tolist() == [-1, -1]
     assert step.world_ended.tolist() == [False, False, False, True]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_physics_on_the_gpu_prints_nothing(tmp_path: Path) -> None:
+    pytest.importorskip("mujoco_warp")
+    code = (
+        "from pathlib import Path; from worldlearner.core import make; import torch;"
+        "e = make('walker', 2, {'device': 'cuda'}, Path('.')); e.reset(torch.arange(2).cuda());"
+        "motors = e.spec.groups['walker'].action['motors'].size;"
+        "e.step({'walker': {'motors': torch.zeros(2, 1, motors).cuda()}})"
+    )
+    templates.copy("walker", tmp_path / "walker")
+    ran = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", "")
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

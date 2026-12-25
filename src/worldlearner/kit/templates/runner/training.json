@@ -9,6 +9,9 @@
     "epochs": 4,
     "batches": 4,
     "rate": 0.001,
+    "policy_change": 0.01,
+    "normalize": true,
+    "activation": "elu",
     "discount": 0.98,
     "entropy": 0.005
   }

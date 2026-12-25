@@ -2,12 +2,14 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import torch
 from torch import Tensor, nn
 
 from worldlearner.core import Discrete, GroupSpec, Tensors
+
+Activation = Literal["tanh", "elu"]
 
 
 class Choice(NamedTuple):
@@ -26,10 +28,18 @@ class ActorCritic(nn.Module):
     `channels` are convolutions for the observations that are boards, maps or pictures, which are
     those with 3 dimensions: layers, rows and columns. What is learned in one place then holds
     everywhere.
+
+    With `normalize`, observations are scaled to an average of 0 and a spread of 1, as far as they
+    are known by then. `notice` tells it about new ones. Grids stay as they are.
     """
 
     def __init__(
-        self, group: GroupSpec, hidden: Sequence[int], channels: Sequence[int] = ()
+        self,
+        group: GroupSpec,
+        hidden: Sequence[int],
+        channels: Sequence[int] = (),
+        activation: Activation = "tanh",
+        normalize: bool = False,
     ) -> None:
         super().__init__()
         self.group = group
@@ -39,8 +49,11 @@ class ActorCritic(nn.Module):
             for part in group.action.values()
         ]
         self.outputs = sum(self._sizes)
-        self.actor = _network(shapes, channels, hidden, self.outputs, 0.01)
-        self.critic = _network(shapes, channels, hidden, 1, 1.0)
+
+        def network(outputs: int, scale: float) -> nn.Sequential:
+            return _network(shapes, channels, hidden, outputs, scale, activation, normalize)
+
+        self.actor, self.critic = network(self.outputs, 0.01), network(1, 1.0)
         self.spread = nn.ParameterDict(
             {
                 name: nn.Parameter(torch.zeros(part.size))
@@ -55,6 +68,13 @@ class ActorCritic(nn.Module):
         nn.init.zeros_(cast("nn.Linear", self.actor[-1]).bias)
         for spread in self.spread.values():
             nn.init.zeros_(spread)
+
+    @torch.no_grad()
+    def notice(self, observation: Tensors) -> None:
+        """Take observations into account for scaling. It changes what the networks say a little."""
+        for network in (self.actor, self.critic):
+            if isinstance(scale := network[0], _Scale):
+                scale.notice(self.row(observation))
 
     def value(self, observation: Tensors) -> Tensor:
         return self.critic(self.row(observation))[..., 0]
@@ -144,6 +164,39 @@ class ActorCritic(nn.Module):
 _HALF_LOG_TAU = math.log(math.tau) / 2
 
 
+_UNSCALED = 0.99**2  # the scale adds 0.01 to the spread
+
+
+class _Scale(nn.Module):
+    """Scales every number in a row by how it has been so far, except those in grids."""
+
+    def __init__(self, shapes: Sequence[tuple[int, ...]]) -> None:
+        super().__init__()
+        loose = [torch.full((math.prod(shape),), len(shape) != 3) for shape in shapes]
+        self.loose = torch.cat(loose)
+        self.mean = nn.Buffer(torch.zeros(len(self.loose)))
+        self.square = nn.Buffer(torch.full((len(self.loose),), _UNSCALED))
+        """The average squared distance from the mean."""
+        self.count = nn.Buffer(torch.zeros(()))
+
+    def notice(self, rows: Tensor) -> None:
+        rows = rows.flatten(0, -2)
+        if not len(rows):
+            return
+        loose = self.loose.to(rows.device)
+        square, mean = torch.var_mean(rows, 0, correction=0)
+        total = self.count + len(rows)
+        part, away = len(rows) / total, mean - self.mean
+        square = self.square + part * (square - self.square) + part * (1 - part) * away.square()
+        self.mean.copy_((self.mean + part * away).where(loose, 0))
+        self.square.copy_(square.where(loose, _UNSCALED))
+        self.count.copy_(total)
+
+    def forward(self, row: Tensor) -> Tensor:
+        # Something that hardly ever changes must not become huge when it does.
+        return ((row - self.mean) / (self.square.sqrt() + 0.01)).clamp(-10, 10)
+
+
 class _Look(nn.Module):
     """Takes a row with everything observed, and runs convolutions over the grids in it."""
 
@@ -177,8 +230,10 @@ class _Look(nn.Module):
         looks = iter(self.looks)
         for index, shape in enumerate(self._shapes):
             if len(shape) == 3:
-                seen = next(looks)(parts[index].reshape(-1, *shape))
-                parts[index] = seen.reshape(*row.shape[:-1], -1)
+                # Half precision makes learning from grids about a third faster on a GPU.
+                with torch.autocast("cuda", torch.bfloat16, enabled=row.is_cuda):
+                    seen = next(looks)(parts[index].reshape(-1, *shape))
+                parts[index] = seen.float().reshape(*row.shape[:-1], -1)
         return torch.cat(parts, -1)
 
 
@@ -188,15 +243,18 @@ def _network(
     hidden: Sequence[int],
     outputs: int,
     scale: float,
+    activation: Activation,
+    normalize: bool,
 ) -> nn.Sequential:
-    layers: list[nn.Module] = []
+    layers: list[nn.Module] = [_Scale(shapes)] if normalize else []
     inputs = sum(map(math.prod, shapes))
     if channels and any(len(shape) == 3 for shape in shapes):
         look = _Look(shapes, channels)
         layers.append(look)
         inputs = look.outputs
     for width in hidden:
-        layers += [_linear(inputs, width, math.sqrt(2)), nn.Tanh()]
+        bend = nn.Tanh() if activation == "tanh" else nn.ELU()
+        layers += [_linear(inputs, width, math.sqrt(2)), bend]
         inputs = width
     return nn.Sequential(*layers, _linear(inputs, outputs, scale))
 

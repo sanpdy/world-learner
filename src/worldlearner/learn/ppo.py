@@ -11,7 +11,7 @@ from worldlearner.core import DenseEnv, EnvSpec, seeds
 
 from .collector import Collector, Experience
 from .opponents import Opponents
-from .policy import ActorCritic
+from .policy import Activation, ActorCritic
 
 
 @dataclasses.dataclass(frozen=True)
@@ -32,6 +32,13 @@ class PPOConfig:
     max_gradient: float = 0.5
     anneal: bool = True
     """Lower the learning rate and the clip range in a straight line to 0."""
+    policy_change: float = 0.0
+    """Adapt the learning rate, so that each gradient step changes the policy by about this much.
+    0.01 suits most worlds. It starts at `rate`, and `anneal` no longer counts. 0 turns it off."""
+    normalize: bool = False
+    """Scale observations by how they have been so far. It helps most with bodies that have many
+    joints. Boards, maps and pictures stay as they are."""
+    activation: Activation = "tanh"
     hidden: tuple[int, ...] = (64, 64)
     channels: tuple[int, ...] = ()
     """Convolutions for observations that are boards, maps or pictures: 3 dimensions, of which the
@@ -44,6 +51,8 @@ class PPOConfig:
             raise ValueError("discount and smoothing must be between 0 and 1")
         if min((*self.hidden, *self.channels), default=1) < 1:
             raise ValueError("hidden and channels must be at least 1")
+        if self.policy_change < 0:
+            raise ValueError("policy_change cannot be negative")
         if self.rate <= 0 or self.clip <= 0:
             raise ValueError("rate and clip must be above 0")
 
@@ -123,7 +132,18 @@ class PPO:
             self.policies = make_policies(env.spec, config).to(self._device)
         self._random = torch.Generator(self._device)
         self._random.manual_seed(int(seeds(seed, "actions", 1, attempt)[0]))
-        self._optimizer = torch.optim.Adam(self.policies.parameters(), lr=config.rate, eps=1e-5)
+        # Each policy has its own rate, since they may adapt differently.
+        self._rates = {
+            name: torch.tensor(config.rate, device=self._device) for name in self.policies
+        }
+        self._optimizer = torch.optim.Adam(
+            [
+                {"params": list(policy.parameters()), "lr": self._rates[name]}
+                for name, policy in self.policies.items()
+            ],
+            eps=1e-5,
+            fused=True,
+        )
         self._collector = Collector(
             env,
             policies_by_group(self.policies),
@@ -136,9 +156,12 @@ class PPO:
 
     def advance(self) -> dict[str, float]:
         """Play for a while, learn from it, and report."""
-        left = max(0.0, 1 - self.step / self.steps) if self.config.anneal else 1.0
-        for group in self._optimizer.param_groups:
-            group["lr"] = self.config.rate * left
+        config = self.config
+        falls = config.anneal and not config.policy_change
+        left = max(0.0, 1 - self.step / self.steps) if falls else 1.0
+        if not config.policy_change:
+            for rate in self._rates.values():
+                rate.fill_(config.rate * left)
         report: dict[str, float] = {}
         before = self.step
         # Decisions of different groups are learned from separately: they have separate policies.
@@ -149,8 +172,14 @@ class PPO:
             for key, value in self._collector.tallies[name].take().items():
                 report[f"{name}/{key}"] = value
             if len(rows):
-                learned = self._learn(policy, experience, rows, self.config.clip * left)
+                learned = self._learn(
+                    policy, experience, rows, config.clip * left, self._rates[name]
+                )
                 report |= {f"{name}/{key}": value for key, value in learned.items()}
+                if config.normalize:
+                    # Only now, so that it learned with the same scales as it acted.
+                    seen = experience.observation.items()
+                    policy.notice({k: v.flatten(0, 2)[rows] for k, v in seen})
         if self._collector.opposition:
             self._collector.opposition.passed(before, self.step)
         report["failed_worlds"] = float(self._collector.failures)
@@ -158,7 +187,7 @@ class PPO:
         return report
 
     def _learn(
-        self, policy: ActorCritic, e: Experience, rows: Tensor, clip: float
+        self, policy: ActorCritic, e: Experience, rows: Tensor, clip: float, rate: Tensor
     ) -> dict[str, float]:
         advantage = advantages(
             e, _after_cuts(policy, e), self.config.discount, self.config.smoothing
@@ -171,6 +200,11 @@ class PPO:
                 self._optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(policy.parameters(), self.config.max_gradient)
+                if goal := self.config.policy_change:
+                    change = report["policy_change"]
+                    faster = torch.where(change < goal / 2, 1.5, 1.0)
+                    change_by = torch.where(change > goal * 2, 1 / 1.5, faster)
+                    rate.mul_(change_by).clamp_(1e-5, 1e-2)
                 self._optimizer.step()
                 reports.append(report)
         names = list(reports[0])
@@ -186,7 +220,8 @@ class PPO:
         }
         if self._collector.opposition:
             resume |= self._collector.opposition.saved()
-        return self.policies.state_dict(), resume, {"step": self.step}
+        rates = {name: float(rate) for name, rate in self._rates.items()}
+        return self.policies.state_dict(), resume, {"step": self.step, "rates": rates}
 
     def restore(
         self, policy: Mapping[str, Tensor], resume: Mapping[str, Tensor], state: Mapping[str, Any]
@@ -194,6 +229,8 @@ class PPO:
         """Go on from what `saved` returned. The worlds start new episodes."""
         self.policies.load_state_dict(policy)
         self.step = int(state["step"])
+        for name, rate in state.get("rates", {}).items():
+            self._rates[name].fill_(rate)
         groups = self._optimizer.state_dict()["param_groups"]
         kept: dict[int, dict[str, Tensor]] = {}
         if self._collector.opposition:
@@ -204,12 +241,16 @@ class PPO:
             _, index, name = key.split(".")
             kept.setdefault(int(index), {})[name] = value
         self._optimizer.load_state_dict({"state": kept, "param_groups": groups})
+        for group, rate in zip(self._optimizer.param_groups, self._rates.values(), strict=True):
+            group["lr"] = rate  # loading made a copy, which would never change again
 
 
 def make_policies(spec: EnvSpec, config: PPOConfig) -> nn.ModuleDict:
     return nn.ModuleDict(
         {
-            name: ActorCritic(group, config.hidden, config.channels)
+            name: ActorCritic(
+                group, config.hidden, config.channels, config.activation, config.normalize
+            )
             for name, group in spec.groups.items()
         }
     )

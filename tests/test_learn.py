@@ -151,6 +151,62 @@ def test_convolutions_see_the_same_thing_everywhere() -> None:
     }
 
 
+def test_observations_are_scaled_by_how_they_have_been() -> None:
+    group = GroupSpec(
+        1, {"map": Field((2, 3, 3)), "me": Field((4,))}, {"go": Discrete(("left", "right"))}
+    )
+    policy = ActorCritic(group, (16,), normalize=True)
+    dice = torch.Generator().manual_seed(0)
+    me = torch.randn(3000, 1, 4, generator=dice) * torch.tensor([1.0, 100.0, 0.01, 0.0])
+    me = me + torch.tensor([0.0, 500.0, 3.0, 7.0])
+    board = torch.rand(3000, 1, 2, 3, 3, generator=dice)
+    seen = {"map": board, "me": me}
+    for start, end in ((0, 1), (1, 1000), (1000, 3000)):  # it does not matter how they arrive
+        policy.notice({k: v[start:end] for k, v in seen.items()})
+    for network in (policy.actor, policy.critic):
+        scaled = network[0](policy.row(seen))
+        assert torch.allclose(scaled[..., :18], board.flatten(2))  # boards stay as they are
+        told = scaled[..., 18:].flatten(0, 1)
+        assert torch.allclose(told.mean(0), torch.zeros(4), atol=1e-3)
+        expected = me.flatten(0, 1).std(0, correction=0)
+        assert torch.allclose(told.std(0, correction=0), expected / (expected + 0.01), atol=1e-3)
+    other = ActorCritic(group, (16,), normalize=True)
+    other.load_state_dict(policy.state_dict())  # it is part of what a Checkpoint holds
+    assert torch.equal(other.actor(policy.row(seen)), policy.actor(policy.row(seen)))
+
+
+def test_a_restored_learner_still_changes_its_learning_rate() -> None:
+    def moved(goal: float, step: int) -> float:
+        """How far one update moves the policy of a restored learner."""
+        config = PPOConfig(ticks=16, epochs=8, policy_change=goal, rate=1e-3)
+        learner = PPO(Ledge(8), config, steps=100_000, seed=0)
+        learner.advance()
+        policy, resume, state = learner.saved()
+        again = PPO(Ledge(8), config, steps=100_000, seed=0)
+        again.restore(policy, resume, state | {"rates": {}, "step": step})
+        before = {k: v.clone() for k, v in again.saved()[0].items()}
+        again.advance()
+        return sum(float((v - before[k]).abs().sum()) for k, v in again.saved()[0].items())
+
+    assert moved(0.0, step=99_000) < moved(0.0, step=0) / 5  # it falls towards the end
+    assert moved(1e-9, step=0) < moved(10.0, step=0) / 5  # it adapts
+
+
+def test_the_learning_rate_follows_how_much_the_policy_changes() -> None:
+    def rate(goal: float) -> float:
+        config = PPOConfig(ticks=16, epochs=4, policy_change=goal, rate=1e-3)
+        learner = PPO(Ledge(8), config, steps=10_000, seed=0)
+        for _ in range(3):
+            learner.advance()
+        again = PPO(Ledge(8), config, steps=10_000, seed=0)
+        again.restore(*learner.saved())
+        assert again.saved()[2] == learner.saved()[2]
+        return learner.saved()[2]["rates"]["walker"]
+
+    assert rate(1e-9) == pytest.approx(1e-5)  # any change is too much
+    assert rate(10.0) == pytest.approx(1e-2)  # and here none is enough
+
+
 def test_large_pictures_get_smaller() -> None:
     group = GroupSpec(1, {"eye": Field((3, 64, 48))}, {"go": Discrete(("left", "right"))})
     policy = ActorCritic(group, (16,), (8, 8, 8))
@@ -306,6 +362,7 @@ def test_settings_are_converted_and_checked() -> None:
         ({"ppo": {"hidden": [1, "x"]}, "count": 1}, r"ppo.hidden\[1\] must be int"),
         ({"ppo": {}, "count": True}, "count must be int"),
         ({"ppo": {"clip": 0}, "count": 1}, "ppo: rate and clip"),
+        ({"ppo": {"activation": "relu"}, "count": 1}, "ppo.activation must be 'tanh' or 'elu'"),
         ({"ppo": 3, "count": 1}, "ppo must be an object"),
         ({"ppo": {}, "count": 1, "device": 0}, "device must be str"),
     ],

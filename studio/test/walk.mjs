@@ -94,7 +94,7 @@ try {
   await picture("6-menu");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+k");
-  await page.getByRole("combobox").fill("speed 2");
+  await page.getByRole("combobox", { name: "Type a command" }).fill("speed 2");
   await page.keyboard.press("Enter");
   await button("2×", true).waitFor();
   say("a command from the palette works");

@@ -15,6 +15,9 @@
     "epochs": 4,
     "batches": 16,
     "rate": 0.0007,
+    "policy_change": 0.01,
+    "normalize": true,
+    "activation": "elu",
     "discount": 0.995,
     "entropy": 0.02,
     "hidden": [256, 256]

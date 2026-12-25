@@ -159,7 +159,7 @@ class _Cpu:
 class _Gpu:
     def __init__(self, model: Any, worlds: int, repeats: int, device: torch.device) -> None:
         warp: Any = import_module("warp")
-        warp.config.quiet = True  # before anything else, or it prints about itself
+        warp.config.log_level = warp.LOG_WARNING  # or it prints about itself and every module
         warp.init()
         mujoco_warp: Any = import_module("mujoco_warp")
         self._warp = warp
