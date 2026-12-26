@@ -6,7 +6,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -48,12 +48,34 @@ TICKS = 1000
 """The longest episode to show."""
 
 
-def check(name: str, within: Path, settings: Mapping[str, Any]) -> Report:
+class Outdated(BaseException):
+    """Nobody waits for this check any more. It is no mistake of the world, so no `Exception`."""
+
+
+def check(
+    name: str,
+    within: Path,
+    settings: Mapping[str, Any],
+    outdated: Callable[[], bool] = lambda: False,
+) -> Report:
     """Run the contract's checks long enough to see an episode end."""
+
+    def watched(worlds: int) -> DenseEnv:
+        env = make(name, worlds, settings, within)
+        step = env.step
+
+        def go_on(actions: Mapping[str, Tensors]) -> Any:
+            if outdated():
+                raise Outdated
+            return step(actions)
+
+        env.step = go_on
+        return env
+
     env = make(name, 1, settings, within)
     limit = env.spec.max_ticks or 0
     env.close()
-    return check_dense(lambda n: make(name, n, settings, within), ticks=min(limit + 50, 2000))
+    return check_dense(watched, ticks=min(limit + 50, 2000))
 
 
 def problems(report: Report) -> list[dict[str, Any]]:
@@ -245,9 +267,12 @@ def watch(name: str, within: Path, root: Path, out: Path) -> None:
             settings = complete(find(name, within), {**state["defaults"], **state["asked"]})
             state |= show(name, within, root, settings, replay)
             files.write_json(out / STATE, state | {"checked": False})
-            report = check(name, within, settings)
+            tried = now[1]
+            report = check(name, within, settings, lambda tried=tried: asked != tried)
             state["problems"] = problems(report)
             state["endings"] = report.seen.get("world endings", 0)
+        except Outdated:
+            continue
         except Exception as error:  # whatever is wrong with the world, its author should see it
             state["problems"] = [explain(error)]
         state["seconds"] = round(time.monotonic() - began, 2)

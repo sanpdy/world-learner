@@ -217,6 +217,19 @@ def test_dice_depend_only_on_their_own_world() -> None:
     assert abs(float(torch.corrcoef(numbers)[0, 1])) < 0.1
 
 
+def test_a_check_that_nobody_waits_for_stops(place: Path) -> None:
+    calls = 0
+
+    def outdated() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls > 5
+
+    with pytest.raises(preview.Outdated):
+        preview.check("game", place, {}, outdated)
+    assert calls == 6
+
+
 def test_the_preview_follows_the_code_and_survives_a_hanging_world(place: Path) -> None:
     previews = Previews(place / "runs", place)
 

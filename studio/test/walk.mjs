@@ -144,8 +144,12 @@ try {
     await page.getByLabel("start from").selectOption(template);
     await button("Make it").click();
     await page.getByText(new RegExp(`my_${template} as it is now, played (at random|by its own)`)).waitFor({ timeout: 60_000 });
-    // The largest world takes the longest, so its episodes are made shorter.
-    if (template === "realm") await page.getByLabel("minutes", { exact: true }).fill("1");
+    // The largest world takes the longest, so it is made smaller and its episodes shorter.
+    if (template === "realm") {
+      for (const [name, value] of Object.entries({ minutes: 0.5, columns: 48, rows: 32, people: 60 })) {
+        await page.getByLabel(name, { exact: true }).fill(String(value));
+      }
+    }
     await page.getByText(/No problems found/).waitFor({ timeout: 300_000 });
     await page.waitForTimeout(500);
     await picture(`12-${template}`);
