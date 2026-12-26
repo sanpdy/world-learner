@@ -27,6 +27,7 @@ rules for all games together: `torch.where(condition, a, b)`, not `if`. Random n
 `dice`, never from `torch.rand`, so that games can be repeated.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
@@ -36,7 +37,7 @@ from torch import Tensor
 
 from worldlearner.core import Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Color, Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Color, Kind, Model, SceneDescription, Shape, Value
 
 PIECES = ("pawn", "knight", "bishop", "rook", "queen", "king")  # numbered from 1
 PAWN, QUEEN, KING = 1, 5, 6
@@ -264,14 +265,15 @@ def _scene() -> SceneDescription:
         for r in range(SIZE)
         if (c + r) % 2
     )
-    sides: tuple[tuple[str, Color], ...] = (("white", "white"), ("red", "red"))
+    half = math.pi / 2
+    sides: tuple[tuple[str, Color, float], ...] = (("white", "white", half), ("red", "red", -half))
     kinds = [
         Kind("board", (Shape("box", (SIZE + 0.4, SIZE + 0.4, 0.2), at(-0.1)),), color="dark"),
         Kind("light_square", light, color="gray"),
         Kind("player", (Shape("sphere", (0.3,)),), color="gold"),
         *(
-            Kind(f"{s}_{p}", (foot, *shapes), color=c)
-            for s, c in sides
+            Kind(f"{s}_{p}", (foot, *shapes), color=c, model=Model(f"chess_{p}", scale=1, turn=way))
+            for s, c, way in sides
             for p, shapes in looks.items()
         ),
     ]

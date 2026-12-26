@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from worldlearner.scene import Color, Form, Kind, Shape
+from worldlearner.scene import COVERED, Color, Form, Kind, Model, Shape
 
 from .ticks import Body, best_device
 
@@ -47,10 +47,32 @@ class Moved(NamedTuple):
     """`[worlds]`: the numbers went out of hand, or there was no room for a contact."""
 
 
-class Physics:
-    """One model, copied into every world. It remembers nothing: the state is what you pass in."""
+class Limb(NamedTuple):
+    """A piece of a 3D model that moves with a body, if whoever watches has that model.
 
-    def __init__(self, xml: str, worlds: int, device: str, ticks_per_second: float) -> None:
+    The model has to stand like the robot at the beginning, with its pieces turning at the joints.
+    """
+
+    model: str
+    part: str
+    color: Color | None = None
+
+
+class Physics:
+    """One model, copied into every world. It remembers nothing: the state is what you pass in.
+
+    `limbs` says what a 3D model draws in place of the geoms. Each belongs to the body that holds
+    the geom of that name, and hides the other geoms of this body too.
+    """
+
+    def __init__(
+        self,
+        xml: str,
+        worlds: int,
+        device: str,
+        ticks_per_second: float,
+        limbs: Mapping[str, Limb] | None = None,
+    ) -> None:
         self.model: Any = mujoco.MjModel.from_xml_string(xml)
         if self.model.na:
             raise ValueError("actuators with a memory of their own are not supported")
@@ -58,6 +80,10 @@ class Physics:
         """How many small steps the physics makes in each tick."""
         self.device = torch.device(best_device(device, worlds))
         self._data: Any = mujoco.MjData(self.model)
+        self._limbs = {
+            name: (int(self.model.geom(name).bodyid[0]), limb)
+            for name, limb in (limbs or {}).items()
+        }
         engine = _Gpu if self.device.type == "cuda" else _Cpu
         self._engine = engine(self.model, worlds, self.repeats, self.device)
 
@@ -72,6 +98,9 @@ class Physics:
     def kinds(self, colors: Mapping[str, Color]) -> tuple[Kind, ...]:
         """What there is to draw: every geom with a name. leg_1 and leg_2 are both of kind leg."""
         found: dict[str, Kind] = {}
+        mujoco.mj_resetData(self.model, self._data)
+        mujoco.mj_kinematics(self.model, self._data)
+        covered = {body: limb.model for body, limb in self._limbs.values()}
         for name, geom in self._geoms():
             form = _FORMS[int(self.model.geom_type[geom])]
             a, b, c = (round(float(v), 5) for v in self.model.geom_size[geom])
@@ -81,9 +110,15 @@ class Physics:
                 "cylinder": (2 * a, 2 * b),
                 "box": (2 * a, 2 * b, 2 * c),
             }[form]
-            kind = Kind(name, (Shape(form, size),), color=colors.get(name))
+            by = covered.get(int(self.model.geom_bodyid[geom]))
+            model = Model(by, COVERED) if by else None
+            kind = Kind(name, (Shape(form, size),), color=colors.get(name), model=model)
             if found.setdefault(name, kind) != kind:
                 raise ValueError(f"the geoms called {name} must all have the same shape and size")
+        for name, (body, limb) in self._limbs.items():
+            x, y, z = cast("list[float]", self._data.xpos[body].tolist())
+            model = Model(limb.model, limb.part, 1.0, at=(-x, -y, -z))
+            found[f"{name}_limb"] = Kind(f"{name}_limb", color=limb.color, model=model)
         return tuple(found.values())
 
     def bodies(self, place: Tensor) -> list[Body]:
@@ -99,6 +134,10 @@ class Physics:
             mujoco.mju_mat2Quat(turned, self._data.geom_xmat[geom])
             w, i, j, k = turned.tolist()
             bodies.append(Body(name, number, x, z, y, rotation=(w, i, j, k)))
+        for name, (body, _) in self._limbs.items():
+            x, y, z = cast("list[float]", self._data.xpos[body].tolist())
+            w, i, j, k = cast("list[float]", self._data.xquat[body].tolist())
+            bodies.append(Body(f"{name}_limb", 0, x, z, y, rotation=(w, i, j, k)))
         return bodies
 
     def _geoms(self) -> Sequence[tuple[str, int]]:

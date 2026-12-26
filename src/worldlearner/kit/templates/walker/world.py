@@ -30,9 +30,9 @@ import torch
 from torch import Tensor
 
 from worldlearner.core import Between, Continuous, Field, GroupSpec, Tensors
-from worldlearner.kit.physics import Physics, as_seen_by, heading_of, up_of
+from worldlearner.kit.physics import Limb, Physics, as_seen_by, heading_of, up_of
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Color, Kind, SceneDescription, Shape, Value
 
 SECOND = 50  # ticks
 FLAG = 0.6  # how near counts as reached
@@ -153,6 +153,18 @@ def _person() -> tuple[str, dict[str, float]]:
     return robot, reach
 
 
+def _limbs(legs: int) -> dict[str, Limb]:
+    """What a 3D model draws, if there is one: a person on two legs, or a beetle."""
+    model = "robot" if legs == 2 else "crawler" if legs == 4 else f"crawler_{legs}"
+    moving = ("thigh", "shin", "foot", "arm") if legs == 2 else ("thigh", "shin")
+    pieces = [f"{piece}_{i}" for piece in moving for i in range(legs)]
+    color: Color = "blue" if legs == 2 else "gold"
+    return {
+        "walker": Limb(model, "torso", color),
+        **{piece: Limb(model, piece, color) for piece in pieces},
+    }
+
+
 @dataclass
 class State:
     place: Tensor
@@ -169,7 +181,7 @@ class State:
 
 class Walker(TickWorld[State]):
     def __init__(self, worlds: int, legs: int, strength: float, device: str) -> None:
-        self.physics = Physics(body(legs, strength), worlds, device, SECOND)
+        self.physics = Physics(body(legs, strength), worlds, device, SECOND, _limbs(legs))
         model = self.physics.model
         joints, self.high = int(model.nu), float(model.qpos0[2])
         walker = GroupSpec(

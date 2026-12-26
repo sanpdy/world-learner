@@ -77,6 +77,10 @@ side. Seen from above (seen_from="above"), a map lies in x and y.
   Kind("fox", (Shape("sphere", (0.8,)),), (Value("health", 0, 3),), "red").
 - Sizes are whole lengths: a sphere has its diameter, a box x, y and z, a capsule or cylinder its
   diameter and its length along z. A Shape can have a place on its Body, so an animal can have ears.
+- Kind(..., model=Model("fox")) also names a 3D model. Whoever has fox.glb in the folder models, beside
+  the worlds, sees it instead of the shapes, as high as they are. Always give shapes too: they are
+  what everybody else sees. On maps, things and kinds wear the model with their own name.
+- SceneDescription(ground="grass") puts everything outdoors: grass, sand, snow or stone.
 - turn is in radians: seen from above it turns to the left, from the side it leans to the right.
 - The numbers in Body(values=...) follow the order of Kind.values.
 - A color that does not exist is refused, with the list of those that do.

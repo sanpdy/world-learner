@@ -2,6 +2,8 @@
 
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { Land } from "./land";
+import { Models, type Stance, type Wardrobe } from "./models";
 import { PixelMap } from "./pixels";
 import type { Frame, Replay, Shape } from "./replay";
 
@@ -38,20 +40,67 @@ function geometry([form, size]: Shape): T.BufferGeometry {
   return made.rotateX(Math.PI / 2); // these stand along y in three.js, and along z here
 }
 
-/** Two by two floor tiles, quiet enough to stay behind everything. */
-function tiles(): T.Texture {
+/** What the ground looks like outdoors: its colors, from dark to light, and the sky above it. */
+const OUTDOORS: Record<string, { shades: string[]; sky: string; low: string; blades: boolean }> = {
+  grass: { shades: ["#5a7f3b", "#648a41", "#6b9345", "#759d4c"], sky: "#a9cbe0", low: "#dbe6da", blades: true },
+  sand: { shades: ["#b99a68", "#c2a470", "#c9ac78", "#d1b581"], sky: "#b3cfe0", low: "#ecdfc4", blades: false },
+  snow: { shades: ["#ccd6df", "#d5dee6", "#dde5eb", "#e6edf1"], sky: "#a8c1d6", low: "#e6edf1", blades: false },
+  stone: { shades: ["#6f6d73", "#77757b", "#7f7d83", "#87858b"], sky: "#9fb3c2", low: "#c5cace", blades: false },
+};
+const INDOORS = "#1c191a";
+
+/** Two by two floor tiles, quiet enough to stay behind everything, or soft patches outdoors. */
+function floorOf(ground: string): T.Texture {
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 256;
+  const out = OUTDOORS[ground];
+  const wide = out ? 1024 : 256;
+  canvas.width = canvas.height = wide;
   const g = canvas.getContext("2d")!;
-  g.fillStyle = "#302c2d";
-  g.fillRect(0, 0, 256, 256);
-  g.fillStyle = "#353132";
-  g.fillRect(0, 0, 128, 128);
-  g.fillRect(128, 128, 128, 128);
-  g.fillStyle = "#403b3c";
-  for (const at of [0, 128]) {
-    g.fillRect(at, 0, 1, 256);
-    g.fillRect(0, at, 256, 1);
+  if (out) {
+    let seed = 7;
+    const dice = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    // Everything that crosses an edge comes in again on the other side.
+    const around = (x: number, y: number, far: number, draw: (x: number, y: number) => void) => {
+      for (const u of [x - wide, x, x + wide]) for (const v of [y - wide, y, y + wide]) if (u > -far && u < wide + far && v > -far && v < wide + far) draw(u, v);
+    };
+    g.fillStyle = out.shades[1]!;
+    g.fillRect(0, 0, wide, wide);
+    for (let i = 0; i < 260; i++) {
+      const [x, y, far] = [dice() * wide, dice() * wide, 40 + dice() * 110];
+      const shade = out.shades[Math.floor(dice() * out.shades.length)]!;
+      around(x, y, far, (u, v) => {
+        const soft = g.createRadialGradient(u, v, 0, u, v, far);
+        soft.addColorStop(0, `${shade}66`);
+        soft.addColorStop(1, `${shade}00`);
+        g.fillStyle = soft;
+        g.fillRect(u - far, v - far, 2 * far, 2 * far);
+      });
+    }
+    for (let i = 0; i < (out.blades ? 5200 : 2200); i++) {
+      const [x, y] = [dice() * wide, dice() * wide];
+      g.strokeStyle = g.fillStyle = `${out.shades[dice() < 0.5 ? 0 : 3]!}${out.blades ? "b0" : "80"}`;
+      if (!out.blades) around(x, y, 3, (u, v) => g.fillRect(u, v, 1.5 + dice(), 1.5));
+      else {
+        const [lean, high] = [(dice() - 0.5) * 5, 4 + dice() * 5];
+        around(x, y, 10, (u, v) => {
+          g.beginPath();
+          g.moveTo(u, v);
+          g.lineTo(u + lean, v - high);
+          g.stroke();
+        });
+      }
+    }
+  } else {
+    g.fillStyle = "#302c2d";
+    g.fillRect(0, 0, 256, 256);
+    g.fillStyle = "#353132";
+    g.fillRect(0, 0, 128, 128);
+    g.fillRect(128, 128, 128, 128);
+    g.fillStyle = "#403b3c";
+    for (const at of [0, 128]) {
+      g.fillRect(at, 0, 1, 256);
+      g.fillRect(0, at, 256, 1);
+    }
   }
   const texture = new T.CanvasTexture(canvas);
   texture.colorSpace = T.SRGBColorSpace;
@@ -59,6 +108,17 @@ function tiles(): T.Texture {
   texture.anisotropy = 8;
   return texture;
 }
+
+/** The sky is a large ball around everything. It is lighter where it meets the ground. */
+const SKY = {
+  vertexShader: `varying vec3 way; void main() { way = position; vec4 at = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = at.xyww; }`,
+  fragmentShader: `
+    uniform vec3 high; uniform vec3 low; varying vec3 way;
+    void main() {
+      gl_FragColor = vec4(mix(low, high, smoothstep(0.0, 0.42, normalize(way).z)), 1.0);
+      #include <colorspace_fragment>
+    }`,
+};
 
 export class Viewport {
   playing = true;
@@ -71,6 +131,8 @@ export class Viewport {
   /** Called when the end is reached and `loop` is off. */
   onEnd: () => void = () => {};
 
+  /** Called when a model cannot be shown. */
+  onTrouble: (text: string) => void = () => {};
   /** Called when somebody clicks on a body, or on a place where none is. */
   onPick: (entity: number | null, x: number, y: number) => void = () => {};
   /** Called where a brush is used, also while it is pulled along. */
@@ -93,15 +155,26 @@ export class Viewport {
   private readonly camera = new T.PerspectiveCamera(32, 1, 0.01, 2000);
   private readonly controls: OrbitControls;
   private readonly light = new T.DirectionalLight(0xfff4e6, 2.4);
-  private readonly floor: T.Mesh;
+  private readonly floor: T.Mesh<T.PlaneGeometry, T.MeshLambertMaterial>;
+  private readonly sky = new T.Mesh(new T.SphereGeometry(1, 32, 16), new T.ShaderMaterial({ ...SKY, side: T.BackSide, depthWrite: false, uniforms: { high: { value: new T.Color() }, low: { value: new T.Color() } } }));
+  private readonly around = new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6);
+  private ground = "tiles";
   private readonly watcher: ResizeObserver;
   private parts: Part[] = [];
   private replay: Replay | null = null;
   /** For worlds that are made of squares. */
   private map: PixelMap | null = null;
+  /** The same as a landscape, if there are models for it. */
+  private land: Land | null = null;
   /** How many bodies of a kind can be drawn at most. */
   private room = -1;
   private flat = false;
+  private models: Models | null = null;
+  private wardrobe: Wardrobe | null = null;
+  /** Counts the times that somebody was dressed, because models arrive late. */
+  private dressing = 0;
+  /** Where the followed agent is. */
+  private leader: T.Vector3 | null = null;
   /** The frame that is shown. */
   private now: Frame | null = null;
   private marks: { time: number; at: T.Vector3 }[] = [];
@@ -117,25 +190,31 @@ export class Viewport {
   private last = 0;
   /** Where the followed agent was when the camera last moved along. */
   private focus: T.Vector3 | null = null;
+  /** On the way to somebody. */
+  private trip: { began: number; from: T.Vector3; to: T.Vector3; eye: T.Vector3; end: T.Vector3 } | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
-    this.stage.background = new T.Color("#1c191a");
+    this.renderer.shadowMap.type = T.PCFShadowMap;
+    this.stage.background = new T.Color(INDOORS);
     this.camera.up.set(0, 0, 1);
     this.light.castShadow = true;
     this.light.shadow.mapSize.set(2048, 2048);
     this.light.shadow.normalBias = 0.02;
-    this.stage.add(new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6), this.light, this.light.target);
-    this.floor = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshLambertMaterial({ map: tiles() }));
+    this.stage.add(this.around, this.sky, this.light, this.light.target);
+    this.floor = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshLambertMaterial({ map: floorOf("tiles") }));
     this.floor.receiveShadow = true;
-    this.circle.visible = this.corners.visible = false;
+    this.sky.visible = this.circle.visible = this.corners.visible = false;
+    this.sky.frustumCulled = false;
+    this.sky.renderOrder = -1;
     this.circle.renderOrder = this.corners.renderOrder = 9;
     this.stage.add(this.floor, ...this.rings, this.circle, this.corners);
     this.listen();
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener("change", () => this.wake());
+    this.controls.addEventListener("start", () => (this.trip = null));
     this.watcher = new ResizeObserver(() => this.resize());
     this.watcher.observe(canvas.parentElement!);
   }
@@ -145,7 +224,7 @@ export class Viewport {
     this.brush = brush;
     this.canvas.style.cursor = brush === null ? "" : "crosshair";
     this.controls.mouseButtons.LEFT = brush !== null ? undefined : this.map ? T.MOUSE.PAN : T.MOUSE.ROTATE;
-    this.controls.mouseButtons.RIGHT = T.MOUSE.PAN;
+    this.controls.mouseButtons.RIGHT = this.land ? T.MOUSE.ROTATE : T.MOUSE.PAN;
     this.controls.touches.ONE = brush !== null ? undefined : this.map ? T.TOUCH.PAN : T.TOUCH.ROTATE;
     this.wake();
   }
@@ -154,6 +233,79 @@ export class Viewport {
   select(entity: number | null) {
     this.selected = entity;
     this.wake();
+  }
+
+  /** Go to where a body is, closer than now if it could hardly be seen from here. */
+  visit(entity: number) {
+    const i = this.now?.entity.indexOf(entity) ?? -1;
+    if (i < 0 || !this.map) return;
+    const [x, y] = [this.now!.position[i * 3]!, this.now!.position[i * 3 + 1]!];
+    const target = new T.Vector3(x, y, this.land ? this.land.heightAt(x, y) : this.controls.target.z);
+    const way = this.camera.position.clone().sub(this.controls.target);
+    if (this.land && way.length() > 24) way.setLength(24);
+    this.trip = { began: performance.now(), from: this.controls.target.clone(), to: target, eye: this.camera.position.clone(), end: target.clone().add(way) };
+    this.wake();
+  }
+
+  /** Take the models from here, or draw plain shapes. */
+  dress(wardrobe: Wardrobe | null) {
+    if (JSON.stringify(wardrobe) === JSON.stringify(this.wardrobe)) return;
+    this.wardrobe = wardrobe;
+    this.fit();
+  }
+
+  /** Put the models on. Whoever wears one already keeps it until the new one is there. */
+  private fit() {
+    const [number, { replay, wardrobe }] = [++this.dressing, this];
+    const put = (models: Models | null) => {
+      if (this.models) {
+        this.stage.remove(this.models.group);
+        this.models.dispose();
+      }
+      this.models = models;
+      if (models) this.stage.add(models.group);
+      this.wake();
+    };
+    if (this.map && replay) {
+      put(null);
+      if (!wardrobe || this.flat || !Land.possible(replay.scene, wardrobe)) return this.settle(null);
+      void Land.make(replay.scene, Math.max(1, this.room), wardrobe, this.onTrouble).then((land) => (number === this.dressing ? this.settle(land) : land.dispose()));
+      return;
+    }
+    if (!replay || !wardrobe || this.flat) return put(null);
+    const colors = replay.scene.kinds.map((kind, index) => this.color(kind.color, index));
+    void Models.dress(replay.scene, colors, Math.max(1, this.room), wardrobe, replay.frames, this.onTrouble).then((models) =>
+      number === this.dressing ? put(models) : models.dispose(),
+    );
+  }
+
+  /** Show a map as a landscape, or in pixels. */
+  private settle(land: Land | null) {
+    const before = this.land;
+    if (before) {
+      this.stage.remove(before.group);
+      before.dispose();
+    }
+    this.land = land;
+    if (this.map) this.map.group.visible = !land;
+    if (land) this.stage.add(land.group);
+    if (!before === !land) return this.wake();
+    this.standOn(land ? "grass" : "tiles");
+    this.controls.enableRotate = !!land || !this.map;
+    this.controls.maxPolarAngle = land ? 1.42 : Math.PI;
+    this.controls.screenSpacePanning = !land;
+    this.hold(this.brush);
+    if (this.replay) this.frameAll();
+  }
+
+  /** The map, if it is shown in pixels. */
+  private get pixels(): PixelMap | null {
+    return this.land ? null : this.map;
+  }
+
+  private color(name: string | null | undefined, index: number): string {
+    const shades = Object.values(COLORS);
+    return COLORS[name ?? ""] ?? shades[index % shades.length]!;
   }
 
   /** More frames have been added to the replay, which goes on live. */
@@ -184,6 +336,7 @@ export class Viewport {
       const ray = new T.Raycaster();
       ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), this.camera);
       const { scene } = this.replay!;
+      if (this.land) return this.land.hit(ray.ray);
       const side = scene.dimensions === 2 && scene.seen_from !== "above";
       const plane = side ? new T.Plane(new T.Vector3(0, 1, 0), 0) : new T.Plane(new T.Vector3(0, 0, 1), -scene.low[2]);
       const hit = ray.ray.intersectPlane(plane, new T.Vector3());
@@ -234,7 +387,7 @@ export class Viewport {
     now.entity.forEach((entity, i) => {
       const kind = replay.scene.kinds[now.kind[i]!]!;
       if (!kind.values.length) return;
-      const up = this.map ? 0.4 : 0;
+      const up = this.pixels ? 0.4 : 0;
       const far = Math.hypot(now.position[i * 3]! - x, now.position[i * 3 + (flat ? 2 : 1)]! + up - y);
       if (far < best) [found, best] = [entity, far];
     });
@@ -274,23 +427,25 @@ export class Viewport {
       this.map.dispose();
       this.map = null;
     }
+    if (this.land && !(same && replay?.scene.layers?.length)) this.settle(null);
     this.marks = replay && !replay.live ? marksOf(replay) : [];
     if (replay) {
       const flying = !replay.scene.layers?.length;
       if (!flying) {
         this.map = new PixelMap(replay.scene, room);
+        this.map.group.visible = !this.land;
         this.stage.add(this.map.group);
       }
       this.floor.visible = flying && !this.flat;
+      this.standOn(this.land ? "grass" : flying && !this.flat ? (replay.scene.ground ?? "tiles") : "tiles");
       // Beyond the map there is more of what is at its edge: the first tile.
-      this.stage.background = new T.Color(replay.scene.layers?.[0]?.tiles[0]?.[1] || "#1c191a");
-      this.controls.enableRotate = flying;
+      this.stage.background = new T.Color(replay.scene.layers?.[0]?.tiles[0]?.[1] || INDOORS);
+      this.controls.enableRotate = flying || !!this.land;
       this.controls.zoomToCursor = !flying;
       this.hold(this.brush);
       replay.scene.kinds.forEach((kind, index) => {
         if (this.map && kind.pictures?.length) return;
-        const shades = Object.values(COLORS);
-        const color = COLORS[kind.color ?? ""] ?? shades[index % shades.length];
+        const color = this.color(kind.color, index);
         const material = () => (this.flat ? new T.MeshBasicMaterial({ color }) : new T.MeshStandardMaterial({ color, roughness: 0.75 }));
         for (const shape of kind.shapes) {
           const mesh = new T.InstancedMesh(geometry(shape), material(), room);
@@ -303,7 +458,32 @@ export class Viewport {
       });
       if (!same) this.frameAll();
     }
+    if (!same && this.models) {
+      this.stage.remove(this.models.group);
+      this.models.dispose();
+      this.models = null;
+    }
+    this.fit();
     this.wake();
+  }
+
+  /** Change what everything stands on, and the light that belongs to it. */
+  private standOn(ground: string) {
+    const out = OUTDOORS[ground];
+    this.sky.visible = !!out;
+    if (ground === this.ground) return;
+    this.ground = ground;
+    const before = this.floor.material.map!;
+    this.floor.material.map = floorOf(ground);
+    before.dispose();
+    this.light.color.set(out ? "#fff1d6" : "#fff4e6");
+    this.light.intensity = out ? 2.9 : 2.4;
+    this.around.color.set(out ? "#e4f0fb" : "#f4f1ee");
+    this.around.groundColor.set(out ? out.shades[0]! : "#474344");
+    this.around.intensity = out ? 1.9 : 1.6;
+    if (!out) return;
+    this.sky.material.uniforms.high!.value.set(out.sky);
+    this.sky.material.uniforms.low!.value.set(out.low);
   }
 
   /** Draw plain silhouettes, from far away and straight on, instead of lit bodies. */
@@ -324,7 +504,7 @@ export class Viewport {
     if (!this.replay) return;
     const { low, high, dimensions, seen_from } = this.replay.scene;
     // A long lens from far away has almost no perspective.
-    const straight = this.flat || !!this.map;
+    const straight = this.flat || !!this.pixels;
     this.camera.fov = straight ? 3 : 32;
     const above = seen_from === "above";
     const box = new T.Box3(new T.Vector3(...low), new T.Vector3(...high));
@@ -332,7 +512,9 @@ export class Viewport {
     const middle = box.getCenter(new T.Vector3());
     const half = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
     this.focus = null;
-    const from = above
+    const from = this.land
+      ? new T.Vector3(0, -1, 0.95)
+      : above
       ? new T.Vector3(0, straight ? -1e-4 : -0.3, 1)
       : dimensions === 2
         ? new T.Vector3(0, -1, this.flat ? 0 : 0.2)
@@ -343,7 +525,7 @@ export class Viewport {
     const up = new T.Vector3().crossVectors(from, right);
     let distance = 0.1;
     for (let i = 0; i < 8; i++) {
-      const corner = new T.Vector3(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(this.map ? 0.5 : 0.56);
+      const corner = new T.Vector3(i & 1 ? size.x : -size.x, i & 2 ? size.y : -size.y, i & 4 ? size.z : -size.z).multiplyScalar(this.land ? 0.4 : this.map ? 0.5 : 0.56);
       const across = Math.max(Math.abs(corner.dot(right)) / this.camera.aspect, Math.abs(corner.dot(up)));
       distance = Math.max(distance, across / half + corner.dot(from));
     }
@@ -361,8 +543,9 @@ export class Viewport {
     // Tiles of 1, 2, 5, 10, ... units, so that a scene is some ten of them wide whatever its size.
     const unit = 10 ** Math.floor(Math.log10(reach / 8));
     const tile = [1, 2, 5, 10].map((n) => n * unit).find((n) => n >= reach / 12)!;
-    ((this.floor.material as T.MeshLambertMaterial).map as T.Texture).repeat.setScalar((reach * 40) / (tile * 2));
-    this.stage.fog = straight ? null : new T.Fog("#1c191a", distance * 1.1, distance + reach * 6);
+    const out = OUTDOORS[this.ground];
+    this.floor.material.map!.repeat.setScalar((reach * 40) / (tile * (out ? 5 : 2)));
+    this.stage.fog = straight ? null : new T.Fog(out?.low ?? INDOORS, distance * (out ? 1.6 : 1.1), distance + reach * (out ? 14 : 6));
     this.light.position.copy(middle).add(new T.Vector3(-0.4, -0.7, 1.2).multiplyScalar(reach * 1.5));
     this.light.target.position.copy(middle);
     const shadow = this.light.shadow.camera;
@@ -441,19 +624,43 @@ export class Viewport {
     this.last = this.playing || this.replay?.live ? now : 0;
     const shown = this.place();
     if (shown) this.moveAlong(shown, passed * this.speed);
+    if (this.sky.visible) this.sky.position.copy(this.camera.position);
+    if (this.trip) {
+      const { began: left, from, to, eye, end } = this.trip;
+      const part = Math.max(0, Math.min(1, (now - left) / 500));
+      const eased = part * part * (3 - 2 * part);
+      this.controls.target.lerpVectors(from, to, eased);
+      this.camera.position.lerpVectors(eye, end, eased);
+      this.controls.update();
+      if (part === 1) this.trip = null;
+      this.wake();
+    }
+    if (this.land) this.shine();
     this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began);
     if ((this.playing || (this.replay?.live && this.map)) && this.replay && this.request === 0) this.wake();
   };
 
+  /** On a large map, the shadows are made for the part that is looked at. */
+  private shine() {
+    const { target } = this.controls;
+    const far = this.camera.position.distanceTo(target);
+    const reach = Math.min(this.size, Math.max(8, far * 0.7));
+    this.camera.near = Math.max(0.05, far * 0.04);
+    this.camera.updateProjectionMatrix();
+    this.light.target.position.copy(target);
+    this.light.position.copy(target).add(P2.set(-0.55, -0.6, 1.05).multiplyScalar(this.size));
+    const shadow = this.light.shadow.camera;
+    [shadow.left, shadow.right, shadow.bottom, shadow.top, shadow.far] = [-reach, reach, -reach, reach, this.size * 4];
+    shadow.updateProjectionMatrix();
+  }
+
   /** Keep the followed agent in the middle, smoothly while playing and at once after a jump. */
   private moveAlong(frame: Frame, seconds: number) {
     const { scene } = this.replay!;
     const kind = this.follow && scene.follow ? scene.kinds.findIndex(({ name }) => name === scene.follow) : -1;
-    const k = this.parts.findIndex((part) => part.kind === kind);
-    if (k < 0 || !frame.kind.includes(kind)) return;
-    this.parts[k]!.mesh.getMatrixAt(0, M);
-    const to = new T.Vector3().setFromMatrixPosition(M).setZ(0);
+    if (!this.leader || !frame.kind.includes(kind)) return;
+    const to = this.leader.clone().setZ(0);
     // At first the scene is framed around its middle.
     const at = (this.focus ??= new T.Vector3(this.controls.target.x, this.controls.target.y, 0));
     const far = to.distanceTo(at) > this.size;
@@ -485,7 +692,11 @@ export class Viewport {
     const used = this.parts.map(() => 0);
     this.now = a;
     this.corners.visible = false;
-    this.map?.begin(a.cells, scene.layers && this.replay.live ? performance.now() / 1000 : Math.max(0, this.time));
+    this.pixels?.begin(a.cells, scene.layers && this.replay.live ? performance.now() / 1000 : Math.max(0, this.time));
+    this.land?.begin(a.cells, Math.max(0, this.time));
+    this.models?.begin(Math.max(0, this.time));
+    const first = scene.follow ? a.kind.indexOf(scene.kinds.findIndex(({ name }) => name === scene.follow)) : -1;
+    const lasts = Math.max(1, b.tick - a.tick) * scene.seconds_per_tick;
     const { width } = this.replay;
     for (let i = 0; i < a.entity.length; i++) {
       const j = later ? (later.get(a.entity[i]!) ?? -1) : i;
@@ -497,10 +708,13 @@ export class Viewport {
       }
       if (a.entity[i] === this.selected) {
         this.corners.visible = true;
-        this.corners.position.copy(P).setZ(this.map ? 3 : P.z);
-        if (this.map) this.corners.position.y += 0.35;
+        this.corners.position.copy(P);
+        if (this.pixels) this.corners.position.z = 3;
+        if (this.land) this.above(a, i, this.corners.position);
+        if (this.land) this.corners.position.z += 0.45;
+        if (this.pixels) this.corners.position.y += 0.35;
         this.corners.scale.setScalar(this.map ? 0.75 : this.size * 0.05);
-        if (!this.map) this.corners.quaternion.copy(this.camera.quaternion);
+        if (!this.pixels) this.corners.quaternion.copy(this.camera.quaternion);
         else this.corners.quaternion.identity();
       }
       const looks = scene.kinds[a.kind[i]!]!;
@@ -510,10 +724,24 @@ export class Viewport {
         const walks = j >= 0 && Math.abs(x) + Math.abs(y) > 1e-3;
         // Everybody starts with another foot.
         const look = looks.look ? a.values[i * width + looks.values.findIndex(([name]) => name === looks.look)]! : 0;
+        if (this.land) {
+          this.above(a, i, P);
+          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0);
+          continue;
+        }
         this.map.add(a.kind[i]!, P.x, P.y, P.z, side, look, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
         continue;
       }
+      if (i === first) (this.leader ??= new T.Vector3()).copy(P);
+      if (this.land) P.z += this.land.heightAt(P.x, P.y) - scene.low[2];
       M.compose(P, Q, ONE);
+      if (this.models) {
+        const goes = j >= 0 && b !== a;
+        STANCE.entity = a.entity[i]!;
+        STANCE.x = goes ? (b.position[j * 3]! - a.position[i * 3]!) / lasts : 0;
+        STANCE.y = goes ? (b.position[j * 3 + 1]! - a.position[i * 3 + 1]!) / lasts : 0;
+        if (this.models.add(a.kind[i]!, STANCE)) continue;
+      }
       this.parts.forEach(({ kind, mesh, offset }, k) => {
         if (kind === a.kind[i]) mesh.setMatrixAt(used[k]!++, M2.multiplyMatrices(M, offset));
       });
@@ -522,12 +750,14 @@ export class Viewport {
       mesh.count = used[k]!;
       mesh.instanceMatrix.needsUpdate = true;
     });
-    this.map?.end();
+    this.pixels?.end();
+    this.land?.end();
+    this.models?.end();
     this.circle.visible = this.brush !== null && this.brush >= 0 && !!this.pointer;
     if (this.circle.visible) {
       const side = scene.dimensions === 2 && scene.seen_from !== "above";
       const { x, y } = this.pointer!;
-      this.circle.position.set(x, side ? 0 : y, side ? y : scene.low[2] + (this.map ? 3 : 0.02));
+      this.circle.position.set(x, side ? 0 : y, side ? y : this.land ? this.land.heightAt(x, y) + 0.12 : scene.low[2] + (this.map ? 3 : 0.02));
       this.circle.scale.setScalar(Math.max(0.5, this.brush! + 0.5));
     }
     const recent = this.map ? [] : this.marks.filter(({ time }) => this.time >= time && this.time < time + MARK);
@@ -542,6 +772,31 @@ export class Viewport {
       ring.material.opacity = 1 - age;
     });
     return a;
+  }
+
+  /** On a map, `z` says what is drawn in front: 0 for those on the ground, 1 for what belongs to
+   * somebody above or below it, and from 2 up what is in the sky, that many squares higher. */
+  private above(frame: Frame, i: number, at: T.Vector3) {
+    const { low } = this.replay!.scene;
+    const z = at.z - low[2];
+    if (z >= 2) {
+      at.z = this.land!.heightAt(at.x, at.y) + z - 2;
+      return;
+    }
+    let up = 0;
+    if (z > 0) {
+      up = 1.15;
+      const [x, y] = [frame.position[i * 3]!, frame.position[i * 3 + 1]!];
+      let best = 0.05;
+      for (let k = 0; k < frame.entity.length; k++) {
+        const off = Math.abs(frame.position[k * 3]! - x);
+        const [dy, dz] = [frame.position[k * 3 + 1]! - y, frame.position[k * 3 + 2]! - low[2]];
+        if (off >= best || dz > 0 || Math.abs(dy) > 1) continue;
+        [best, STANCE.y] = [off, dy];
+      }
+      if (best < 0.05) at.y += STANCE.y;
+    }
+    at.z = this.land!.heightAt(at.x, at.y) + up;
   }
 }
 
@@ -572,6 +827,7 @@ const Q2 = new T.Quaternion();
 const M = new T.Matrix4();
 const M2 = new T.Matrix4();
 const ONE = new T.Vector3(1, 1, 1);
+const STANCE: Stance = { entity: 0, matrix: M, rotation: Q, position: P, x: 0, y: 0 };
 
 function put(frame: Frame, i: number, position: T.Vector3, rotation: T.Quaternion) {
   position.fromArray(frame.position, i * 3);

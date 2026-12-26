@@ -31,7 +31,7 @@ from torch import Tensor
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Kind, Model, SceneDescription, Shape, Value
 
 SECOND = 6  # moves
 WAYS = {"up": (1, 0), "down": (-1, 0), "left": (0, -1), "right": (0, 1)}  # rows and columns
@@ -99,10 +99,25 @@ class Crates(TickWorld[State]):
             seen_from="above",
             kinds=(
                 Kind("board", (Shape("box", (size, size, 0.1), (0, 0, -0.05)),), color="dark"),
-                Kind("wall", (Shape("box", (0.98, 0.98, 0.5), (0, 0, 0.25)),), color="gray"),
+                Kind(
+                    "wall",
+                    (Shape("box", (0.98, 0.98, 0.5), (0, 0, 0.25)),),
+                    color="gray",
+                    model=Model("wall"),
+                ),
                 Kind("mark", (Shape("box", (0.62, 0.62, 0.03), (0, 0, 0.015)),), color="gold"),
-                Kind("crate", (Shape("box", (0.76, 0.76, 0.6), (0, 0, 0.3)),), color="orange"),
-                Kind("placed", (Shape("box", (0.76, 0.76, 0.6), (0, 0, 0.3)),), color="green"),
+                Kind(
+                    "crate",
+                    (Shape("box", (0.76, 0.76, 0.6), (0, 0, 0.3)),),
+                    color="orange",
+                    model=Model("crate", scale=0.92),
+                ),
+                Kind(
+                    "placed",
+                    (Shape("box", (0.76, 0.76, 0.6), (0, 0, 0.3)),),
+                    color="green",
+                    model=Model("crate", scale=0.92),
+                ),
                 Kind(
                     "player",
                     (
@@ -110,6 +125,7 @@ class Crates(TickWorld[State]):
                         Shape("box", (0.2, 0.3, 0.12), (0.2, 0.0, 0.55)),
                     ),
                     color="blue",
+                    model=Model("person"),
                 ),
             ),
             numbers=(Value("placed", 0, crates),),

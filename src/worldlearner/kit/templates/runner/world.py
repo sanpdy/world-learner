@@ -35,7 +35,7 @@ from torch import Tensor
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Kind, Model, SceneDescription, Shape, Value
 
 # Metres, seconds and metres per second. x points right and z up.
 SECOND = 30  # ticks
@@ -108,15 +108,24 @@ class Runner(TickWorld[State]):
                     color="white",
                 ),
                 Kind(
-                    "rock", (Shape("box", (0.5, 0.5, 0.5)), Shape("sphere", (0.64,))), color="red"
+                    "rock",
+                    (Shape("box", (0.5, 0.5, 0.5)), Shape("sphere", (0.64,))),
+                    color="red",
+                    model=Model("meteor"),
                 ),
                 Kind(
                     "runner",
                     (Shape("capsule", (0.5, TALL), (0.0, 0.0, TALL / 2)),),
                     (Value("hearts", 0, HEARTS),),
                     color="blue",
+                    model=Model("person"),
                 ),
-                Kind("gem", (Shape("box", (0.34, 0.34, 0.34)),), color="gold"),
+                Kind(
+                    "gem",
+                    (Shape("box", (0.34, 0.34, 0.34)),),
+                    color="gold",
+                    model=Model("gem", scale=1, at=(0, 0, -0.19)),
+                ),
             ),
             numbers=(Value("score", 0, 20),),
         )

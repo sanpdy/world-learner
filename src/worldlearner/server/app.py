@@ -36,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
 from worldlearner.kit import templates
-from worldlearner.runs import Run, Status, experiment, live, presets
+from worldlearner.runs import Run, Status, experiment, live, looks, presets
 from worldlearner.runs.jobs import Jobs, Refused
 
 from .previews import Previews
@@ -47,7 +47,8 @@ LOCAL = ("127.0.0.1", "localhost")
 
 HEADERS = {
     # The page may load only its own files and talk only to this server.
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; "
+    "connect-src 'self' blob:; "  # pictures inside 3D models
     "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -126,6 +127,28 @@ def make_app(
         if not presets.is_world(world, within):
             raise LookupError(f"there is no world {world}")
         return world
+
+    def model(request: Request) -> Any:
+        """Models of a world, or of all worlds if it has none of its own."""
+        world, name = request.path_params["world"], request.path_params["name"]
+        found = looks.models(within, world if presets.is_world(world, within) else "")
+        if name not in found:
+            raise LookupError(f"there is no model {name}")
+        return FileResponse(found[name], media_type="model/gltf-binary")
+
+    async def new_model(request: Request) -> Response:
+        size = request.headers.get("content-length", "")
+        if not size.isdecimal() or int(size) > looks.MOST:
+            return _error(f"a model can have {looks.MOST // 2**20} MB at most", 413)
+        content, name = await request.body(), request.path_params["name"]
+        return await _respond(lambda: {"name": looks.add(within, name, content)})
+
+    def wear(request: Request, given: Mapping[str, Any]) -> Any:
+        world, look = world_of(request), given.get("look")
+        if look is not None and not isinstance(look, dict):
+            raise ValueError("look must be an object, or null")
+        looks.wear(within / world, _need(given, "kind", str), cast("dict[str, Any] | None", look))
+        return _world(world, within)
 
     def preview(request: Request, given: Mapping[str, Any]) -> Any:
         settings = given.get("settings", {})
@@ -294,6 +317,9 @@ def make_app(
         Route("/api/runs", _change(train), methods=["POST"]),
         Route("/api/worlds", _answer(known_worlds)),
         Route("/api/worlds", _change(new_world), methods=["POST"]),
+        Route("/api/worlds/{world}/models/{name}", _answer(model)),
+        Route("/api/worlds/{world}/looks", _change(wear), methods=["POST"]),
+        Route("/api/models/{name}", new_model, methods=["POST"]),
         Route("/api/worlds/{world}/preview", _change(preview), methods=["POST"]),
         Route("/api/worlds/{world}/preview/{name}", _answer(preview_replay)),
         Route("/api/experiments", _answer(experiments)),
@@ -325,7 +351,12 @@ def make_app(
 def _world(name: str, within: Path) -> dict[str, Any]:
     folder = str(within / name)
     try:
-        return {"folder": folder, "config": presets.config(name, within)}
+        return {
+            "folder": folder,
+            "config": presets.config(name, within),
+            "looks": looks.worn(within / name),
+            "models": looks.versions(within, name),
+        }
     except ValueError as error:
         return {"folder": folder, "config": {}, "error": str(error)}
 

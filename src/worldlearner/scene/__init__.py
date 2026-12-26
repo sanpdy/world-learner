@@ -1,12 +1,14 @@
 """What worlds show, live or recorded. Reading it needs neither a simulator nor PyTorch."""
 
 from .frame import (
+    COVERED,
     NOBODY,
     Color,
     Form,
     HasScene,
     Kind,
     Layer,
+    Model,
     Picture,
     SceneDescription,
     SceneEvent,
@@ -21,6 +23,7 @@ from .replay import BadReplay, Recording, Replay
 from .stream import Reader, Stream, Update
 
 __all__ = [
+    "COVERED",
     "NOBODY",
     "BadReplay",
     "Color",
@@ -28,6 +31,7 @@ __all__ = [
     "HasScene",
     "Kind",
     "Layer",
+    "Model",
     "Picture",
     "Reader",
     "Recording",

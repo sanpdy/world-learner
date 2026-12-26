@@ -3,9 +3,11 @@ import { firstWorld, get, post, type Config, type Detail, type Entry, type Json,
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
 import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
+import { Looks } from "./looks";
 import { Assistant, Experiments, Life, useExperiments } from "./make";
 import { About, Chronicle, PACES, Sides, Tools, useSession, type Session } from "./play";
-import type { Frame, Power, Replay } from "./replay";
+import type { Frame, Power, Replay, Scene } from "./replay";
+import type { Wardrobe } from "./models";
 import { flatten, Settings, split, wrong, type Flat } from "./settings";
 import { Viewport } from "./viewport";
 
@@ -56,6 +58,7 @@ export function App() {
   const [loop, setLoop] = useKept("loop", true);
   const [follow, setFollow] = useKept("follow", true);
   const [flat, setFlat] = useKept("flat", false);
+  const [models, setModels] = useKept("models", true);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
   const [window_, setWindow] = useState<"palette" | "keys" | "world" | "assist" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
@@ -157,6 +160,8 @@ export function App() {
   /** Whether what is shown goes on live and can be changed. */
   const inside = mode === "Play" && !!session;
   const replay = inside ? session.replay : (live?.replay ?? kept);
+  const wearing = worlds[current];
+  const wardrobe = useMemo(() => (models && wearing?.models ? { world: current, models: wearing.models, looks: wearing.looks ?? {} } : null), [models, current, wearing]);
   const [pace, setPace] = useState(1);
   const [power, setPower] = useState<Power | null>(null);
   const [size, setSize] = useState(2);
@@ -295,6 +300,7 @@ export function App() {
     { menu: "View", label: "Lower panel", checked: panels.lower, run: () => setPanels({ ...panels, lower: !panels.lower }) },
     { menu: "View", label: "Follow the agent", keys: "L", checked: follow, apart: true, run: () => setFollow(!follow) },
     { menu: "View", label: "Flat drawing", keys: "D", checked: flat, run: () => setFlat(!flat) },
+    { menu: "View", label: "3D models", keys: "M", checked: models, run: () => setModels(!models) },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: "Play this world live", keys: "P", enabled: !session && !busy && !!current && !(selected && !run) && (!!run?.checkpoints.length || !!worlds[current]?.folder), run: () => (setMode("Play"), void playLive(run?.checkpoints.length ? "learned" : "scripted")) },
     { menu: "Playback", label: "End the live world", enabled: !!session, run: end },
@@ -366,11 +372,12 @@ export function App() {
           onNext={live && !inside ? next : undefined}
           loop={loop && !live}
           speed={live ? live.pace * speed : speed}
-          {...{ playing, follow, flat, setPlaying, view, frame }}
+          {...{ playing, follow, flat, setPlaying, view, frame, wardrobe }}
+          onTrouble={(text) => setNotice({ text, bad: true })}
         />
         {panels.right &&
           (mode === "Build" ? (
-            <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={(vary, single, seeds) => void start(vary, single, seeds)} onNew={() => setWindow("world")} />
+            <Build {...{ worlds, preview, draft, setDraft, busy }} scene={building ? replay?.scene : undefined} onWorld={(world) => setWorlds((before) => ({ ...before, [current]: world }))} onTrouble={(text) => setNotice({ text, bad: true })} onStart={(vary, single, seeds) => void start(vary, single, seeds)} onNew={() => setWindow("world")} />
           ) : mode === "Play" ? (
             <aside className="panel right" aria-label="Play">
               <div className="action">
@@ -456,7 +463,7 @@ export function App() {
                 />
               )}
               {mode === "Evaluate" && measured && <Life evaluation={measured} />}
-              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={setBody} />}
+              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={(who) => { setBody(who); if (who !== null) view.current?.visit(who); }} />}
               {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
             </div>
           )}
@@ -620,6 +627,8 @@ function Stage(props: {
   loop: boolean;
   follow: boolean;
   flat: boolean;
+  wardrobe: Wardrobe | null;
+  onTrouble: (text: string) => void;
   /** What to do at the end, instead of stopping there. */
   onNext?: () => void;
   setPlaying: (playing: boolean) => void;
@@ -648,6 +657,7 @@ function Stage(props: {
     view.current = viewport;
     viewport.onEnd = () => (onNext.current ? onNext.current() : setPlaying(false));
     viewport.onPick = (entity) => doing.current.onPick(entity);
+    viewport.onTrouble = (text) => doing.current.onTrouble(text);
     viewport.onUse = (x, y) => doing.current.onUse(x, y);
     viewport.onDraw = (shown, cost) => {
       frame.current = shown;
@@ -678,6 +688,7 @@ function Stage(props: {
     view.current?.wake();
   }, [props.speed, props.loop, props.follow, view]);
   useEffect(() => view.current?.drawFlat(props.flat), [props.flat, view]);
+  useEffect(() => view.current?.dress(props.wardrobe), [props.wardrobe, view]);
 
   return (
     <section className="stage" aria-label="Viewport">
@@ -1166,6 +1177,10 @@ function Build(props: {
   worlds: Record<string, World>;
   preview: Preview | null;
   onNew: () => void;
+  /** What the world shows, once it has played. */
+  scene: Scene | undefined;
+  onWorld: (world: World) => void;
+  onTrouble: (text: string) => void;
   draft: { preset: string; name: string; seed: number; changes: Flat };
   setDraft: (draft: { preset: string; name: string; seed: number; changes: Flat }) => void;
   busy: boolean;
@@ -1236,6 +1251,7 @@ function Build(props: {
         </p>
       )}
       {world && !many && <p className="note">Type several values, such as 0.001, 0.0003, to try them all and see which works best.</p>}
+      {world?.folder && props.scene && <Looks name={draft.preset} world={world} scene={props.scene} onWorld={props.onWorld} onTrouble={props.onTrouble} />}
       {world && <Settings several original={original} limits={limits} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
     </form>
   );

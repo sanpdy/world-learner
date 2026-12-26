@@ -41,6 +41,7 @@ from . import files, presets
 from .checkpoints import Damaged
 from .index import entries
 from .launch import Training, described, has_rivals, unfit
+from .looks import LOOKS
 from .record import Run, Status
 
 STATE = "preview.json"
@@ -208,7 +209,8 @@ def _stamp(folder: Path) -> list[tuple[str, int, int]]:
     """Changes whenever a file of the world does."""
     found: list[tuple[str, int, int]] = []
     for path in sorted(folder.rglob("*")):
-        if "__pycache__" not in path.parts and path.suffix in (".py", ".json"):
+        ours = path.suffix in (".py", ".json") and path.name != LOOKS
+        if ours and "__pycache__" not in path.parts:
             try:
                 about = path.stat()
             except FileNotFoundError:  # an editor is just replacing it

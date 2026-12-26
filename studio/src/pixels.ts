@@ -5,13 +5,13 @@ import * as T from "three";
 import type { Layer, Picture, Scene } from "./replay";
 
 /** Pixels along the side of a square. */
-const SIZE = 8;
-type Color = [number, number, number];
+export const SIZE = 8;
+export type Color = [number, number, number];
 
-const color = (text: string): Color => [1, 3, 5].map((at) => parseInt(text.slice(at, at + 2), 16)) as Color;
+export const color = (text: string): Color => [1, 3, 5].map((at) => parseInt(text.slice(at, at + 2), 16)) as Color;
 
 /** The same number from 0 to 1 for the same place, always. */
-function chance(x: number, y: number, salt = 0): number {
+export function chance(x: number, y: number, salt = 0): number {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(salt, 2147483647);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 2 ** 32;
@@ -25,7 +25,7 @@ interface Drawn {
 }
 
 /** All pictures in one texture. */
-class Sheet {
+export class Sheet {
   readonly texture: T.DataTexture;
   readonly width = 512;
   readonly height: number;
@@ -66,13 +66,16 @@ class Sheet {
 const SPRITES = {
   vertexShader: `
     attribute vec3 place; attribute vec4 part; attribute vec3 side; attribute float mirror;
-    uniform vec2 sheet; uniform float pixel;
+    uniform vec2 sheet; uniform float pixel; uniform bool upright;
     varying vec2 at; varying vec3 mine;
     void main() {
       vec2 corner = position.xy + vec2(0.5, 0.0);
       at = (part.xy + vec2(mix(corner.x, 1.0 - corner.x, mirror), corner.y) * part.zw) / sheet;
       mine = side;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(place + vec3(position.xy * part.zw * pixel, 0.0), 1.0);
+      vec2 far = position.xy * part.zw * pixel;
+      vec4 seen = modelViewMatrix * vec4(upright ? place : place + vec3(far, 0.0), 1.0);
+      if (upright) seen.xy += far; // it faces whoever looks
+      gl_Position = projectionMatrix * seen;
     }`,
   fragmentShader: `
     uniform sampler2D map; varying vec2 at; varying vec3 mine;
@@ -304,7 +307,7 @@ export class PixelMap {
 }
 
 /** Many flat pictures at once. */
-class Sprites {
+export class Sprites {
   readonly mesh: T.Mesh<T.InstancedBufferGeometry, T.ShaderMaterial>;
   private readonly place: T.InstancedBufferAttribute;
   private readonly part: T.InstancedBufferAttribute;
@@ -312,7 +315,7 @@ class Sprites {
   private readonly mirror: T.InstancedBufferAttribute;
   private count = 0;
 
-  constructor(sheet: Sheet, private readonly room: number, pixel: number) {
+  constructor(sheet: Sheet, private readonly room: number, pixel: number, upright = false) {
     const plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
     const shape = new T.InstancedBufferGeometry();
     shape.index = plane.index;
@@ -327,7 +330,7 @@ class Sprites {
     this.part = add("part", 4);
     this.side = add("side", 3);
     this.mirror = add("mirror", 1);
-    const uniforms = { map: { value: sheet.texture }, sheet: { value: new T.Vector2(sheet.width, sheet.height) }, pixel: { value: pixel } };
+    const uniforms = { map: { value: sheet.texture }, sheet: { value: new T.Vector2(sheet.width, sheet.height) }, pixel: { value: pixel }, upright: { value: upright } };
     this.mesh = new T.Mesh(shape, new T.ShaderMaterial({ ...SPRITES, uniforms }));
     this.mesh.frustumCulled = false;
   }

@@ -981,7 +981,8 @@ class Realm(TickWorld[State]):
                 x, y = at % columns + 0.5, at // columns + 0.5
                 falls = 2.0 * left if what == METEOR else 0
                 y += {CLOUD: 3.0, LIGHTNING: 0.0}.get(what, 0.0)
-                bodies.append(Body(names[what], slot, x=x + falls, y=y + 1.5 * falls, z=2))
+                high = 2 + {METEOR: 1.5 * falls, CLOUD: 4.0}.get(what, 0.0)
+                bodies.append(Body(names[what], slot, x=x + falls, y=y + 1.5 * falls, z=high))
         return bodies
 
     def _crowns(

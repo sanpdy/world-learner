@@ -31,3 +31,10 @@ MUJOCO_LOG.TXT
 .env
 .env.*
 /studio/dist/
+
+# 3D models belong to whoever made or bought them
+*.glb
+*.gltf
+*.fbx
+*.obj
+*.blend

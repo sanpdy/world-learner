@@ -6,6 +6,28 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 
+/** A box as a GLB file, standing on the ground, in the color of whoever it belongs to. */
+function model(wide, high) {
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [(i & 1 ? 0.5 : -0.5) * wide, i & 2 ? high : 0, (i & 4 ? 0.5 : -0.5) * wide]);
+  const faces = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+  const points = faces.flatMap(([a, b, c, d]) => [a, b, c, a, c, d]).flatMap((i) => corners[i]);
+  const data = Buffer.from(new Float32Array(points).buffer);
+  const head = {
+    asset: { version: "2.0" },
+    buffers: [{ byteLength: data.length }],
+    bufferViews: [{ buffer: 0, byteLength: data.length }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: points.length / 3, type: "VEC3", min: corners[0], max: corners[7] }],
+    materials: [{ name: "side" }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    nodes: [{ mesh: 0, name: "body" }],
+    scenes: [{ nodes: [0] }],
+  };
+  const text = Buffer.from(JSON.stringify(head));
+  const padded = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, " ")]);
+  const words = (...all) => Buffer.from(new Uint32Array(all).buffer);
+  return Buffer.concat([words(0x46546c67, 2, 28 + padded.length + data.length, padded.length, 0x4e4f534a), padded, words(data.length, 0x004e4942), data]);
+}
+
 const pictures = process.argv[2];
 const root = mkdtempSync(join(tmpdir(), "studio-"));
 const python = process.env.PYTHON?.includes("/") ? resolve(process.env.PYTHON) : (process.env.PYTHON ?? "python");
@@ -25,6 +47,8 @@ const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] })
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
 const problems = [];
+const landscape = [];
+page.on("response", (answer) => /my_realm\/models\/house/.test(answer.url()) && landscape.push(answer.url()));
 page.on("pageerror", (error) => problems.push(error.message));
 page.on("console", (message) => message.type() === "error" && problems.push(`${message.text()} ${message.location().url}`));
 const began = Date.now();
@@ -175,6 +199,27 @@ try {
     say(`the template ${template} plays`);
   }
 
+  // Somebody adds models of their own: a village wears them, and a map becomes a landscape.
+  await page.locator("header select").selectOption({ label: "my_village" });
+  await page.getByText(/my_village as it is now/).waitFor({ timeout: 60_000 });
+  await page.getByLabel("GLB files").setInputFiles([
+    { name: "person.glb", mimeType: "model/gltf-binary", buffer: model(0.5, 1.7) },
+    { name: "house.glb", mimeType: "model/gltf-binary", buffer: model(3, 3) },
+  ]);
+  await page.getByLabel("look of farmer").locator("option", { hasText: "person (default)" }).waitFor({ state: "attached" });
+  await page.getByLabel("look of woodcutter").selectOption("house");
+  await page.getByLabel("size of woodcutter").fill("0.5");
+  await page.getByLabel("size of woodcutter").press("Enter");
+  await page.waitForTimeout(1000);
+  await picture("12-models");
+  await page.getByLabel("GLB files").setInputFiles({ name: "bad.glb", mimeType: "model/gltf-binary", buffer: Buffer.from("nothing") });
+  await page.getByText(/not a GLB file/).waitFor();
+  problems.splice(0, problems.length, ...problems.filter((text) => !text.includes("/api/models/bad"))); // that one was meant
+  await page.evaluate("document.activeElement.blur()");
+  await page.keyboard.press("m");
+  await page.keyboard.press("m");
+  say("a village wears models that were just added");
+
   // A world that goes on, and that can be changed.
   await page.locator("header select").selectOption({ label: "my_realm" });
   await page.getByText(/my_realm as it is now/).waitFor({ timeout: 60_000 });
@@ -195,6 +240,7 @@ try {
   await page.locator('.tool[aria-label="wars"][aria-pressed="false"]').waitFor({ timeout: 20_000 });
   await page.waitForTimeout(500);
   await picture("12-live");
+  must(landscape.length > 0, "the map asks for its models");
   await button("End this world").click();
   await button("Play live").waitFor();
   await page.keyboard.press("1");

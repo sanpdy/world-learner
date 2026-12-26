@@ -14,7 +14,7 @@ from worldlearner.kit import templates
 from worldlearner.kit.ticks import Dice, TickWorld
 from worldlearner.learn import PPOConfig, aimless, make_policies, play, policies_by_group
 from worldlearner.runs import launch, presets
-from worldlearner.scene import scene_of
+from worldlearner.scene import COVERED, scene_of
 
 type Square = tuple[int, int]
 
@@ -152,7 +152,10 @@ def test_sumo_is_fair_and_decided_by_the_ring(tmp_path: Path) -> None:
     env = world("sumo", tmp_path, 4)
     env.reset(torch.arange(4))
     names = {kind.name for kind in env.scene().description.kinds}
-    assert names == {"ring", "rim", "wrestler", "thigh", "shin"} | {
+    limbs = {name for name in names if name.endswith("_limb")}  # what a 3D model draws
+    pieces = [f"{piece}_{i}" for piece in ("thigh", "shin") for i in range(8)]
+    assert limbs == {f"{name}_limb" for name in ("wrestler_0", "wrestler_1", *pieces)}
+    assert names - limbs == {"ring", "rim", "wrestler", "thigh", "shin"} | {
         f"{team}_{part}" for team in ("red", "blue") for part in ("back", "plow", "foot")
     }
     still = {"wrestler": {"motors": torch.zeros(4, 2, env.joints)}}
@@ -382,6 +385,14 @@ def test_every_robot_can_be_checked_and_drawn(legs: int, tmp_path: Path) -> None
     env.reset(torch.arange(2))
     bodies = env.draw(env._state, 0)
     assert sum(body.kind == "foot" for body in bodies) == legs
+    # A model draws each limb where the shapes of that limb are, and in their place.
+    kinds = {kind.name: kind for kind in env.scene().description.kinds}
+    limbs = [kind for kind in kinds if kind.endswith("_limb")]
+    assert len(limbs) == 1 + legs * (4 if legs == 2 else 2)
+    assert set(limbs) <= {body.kind for body in bodies}
+    covered = {name for name, kind in kinds.items() if kind.model and kind.model.part == COVERED}
+    assert {"walker", "thigh", "shin"} <= covered
+    assert "flag" not in covered
     lowest = min(body.z for body in bodies if body.kind == "foot")
     assert 0 < lowest < 0.05  # it starts standing on the ground
 

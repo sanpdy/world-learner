@@ -31,9 +31,9 @@ import torch
 from torch import Tensor
 
 from worldlearner.core import Between, Continuous, Field, GroupSpec, Tensors
-from worldlearner.kit.physics import Physics, as_seen_by, heading_of, up_of
+from worldlearner.kit.physics import Limb, Physics, as_seen_by, heading_of, up_of
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import SceneDescription, Value
+from worldlearner.scene import Color, SceneDescription, Value
 
 SECOND = 50  # ticks
 HIGH = 0.33  # the middle of a robot that stands
@@ -128,6 +128,18 @@ def _robot(i: int, team: str) -> str:
       </body>"""
 
 
+def _limbs() -> dict[str, Limb]:
+    """What a 3D model draws, if there is one."""
+    limbs: dict[str, Limb] = {}
+    for i, team in enumerate(TEAMS):
+        color: Color = "red" if team == "red" else "blue"
+        limbs[f"wrestler_{i}"] = Limb("wrestler", "torso", color)
+        for leg in range(LEGS):
+            for piece in ("thigh", "shin"):
+                limbs[f"{piece}_{leg + LEGS * i}"] = Limb("wrestler", f"{piece}_{leg}", color)
+    return limbs
+
+
 @dataclass
 class State:
     place: Tensor
@@ -149,7 +161,7 @@ class Sumo(TickWorld[State]):
     def __init__(
         self, worlds: int, ring: float, strength: float, seconds: int, device: str
     ) -> None:
-        self.physics = Physics(bodies(ring, strength), worlds, device, SECOND)
+        self.physics = Physics(bodies(ring, strength), worlds, device, SECOND, _limbs())
         self.ring, self.time, self.joints = ring, seconds * SECOND, LEGS * len(REACH)
         wrestler = GroupSpec(
             slots=2,

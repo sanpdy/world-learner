@@ -14,18 +14,32 @@ export interface Layer {
   look: "ground" | "things" | "areas" | "effects";
 }
 
+export interface Kind {
+  name: string;
+  shapes: Shape[];
+  values: Value[];
+  color?: string | null;
+  pictures?: Picture[];
+  side?: string;
+  look?: string;
+  looks?: number;
+  /** A 3D model to draw instead, if there is one of this name. */
+  model?: [name: string, part: string, scale: number, turn: number, at: number[]] | null;
+}
+
 export interface Scene {
   dimensions: 2 | 3;
   seconds_per_tick: number;
   low: [number, number, number];
   high: [number, number, number];
-  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null; pictures?: Picture[]; side?: string; look?: string; looks?: number }[];
+  kinds: Kind[];
   numbers: Value[];
   seen_from?: "side" | "above";
   /** The kind to keep in sight. */
   follow?: string;
   layers?: Layer[];
   colors?: Record<string, string>;
+  ground?: "tiles" | "grass" | "sand" | "snow" | "stone";
 }
 
 export interface SceneEvent {

@@ -15,6 +15,7 @@ pytest.importorskip("gymnasium")
 
 import anyio
 from starlette.testclient import TestClient
+from test_looks import glb
 
 from worldlearner.kit import templates
 from worldlearner.runs import Run, Status
@@ -225,6 +226,25 @@ def test_a_world_is_made_and_shown(tmp_path: Path) -> None:
     with (tmp_path / "game" / "world.py").open("a") as code:
         code.write("# more")
     assert api.get(f"/api/runs/{run}").json()["code"] == "changed"
+
+
+def test_a_world_wears_models(tmp_path: Path) -> None:
+    api = Api(tmp_path)
+    api.post("/api/worlds", json={"name": "game", "template": "runner"})
+    content = glb()
+    assert api.post("/api/models/gem.glb", content=content).status_code == 200
+    assert api.post("/api/models/bad.glb", content=b"nothing").status_code == 400
+    shown = api.get("/api/worlds").json()["worlds"]["game"]
+    assert list(shown["models"]) == ["gem"]
+    assert api.get("/api/worlds/game/models/gem").content == content
+    assert api.get("/api/worlds/game/models/none").status_code == 404
+    assert api.get("/api/worlds/game/models/..%2Fgem").status_code == 404
+    chosen = {"kind": "rock", "look": {"model": "gem", "scale": 2}}
+    after = api.post("/api/worlds/game/looks", json=chosen).json()
+    assert after["looks"]["rock"]["scale"] == 2
+    assert api.post("/api/worlds/game/looks", json={**chosen, "look": 3}).status_code == 400
+    after = api.post("/api/worlds/game/looks", json={"kind": "rock", "look": None}).json()
+    assert after["looks"] == {}
 
 
 def test_an_experiment_is_started_and_shown(tmp_path: Path) -> None:

@@ -129,11 +129,23 @@ export interface Assist {
   line: string;
 }
 
+/** What a person chose for a kind. `scale` is 1 if it is as high as the shapes, `turn` in degrees. */
+export interface Look {
+  model: string;
+  scale: number;
+  turn: number;
+  up: number;
+}
+
 export interface World {
   /** Only worlds in a folder have one. The others came with WorldLearner. */
   folder?: string;
   config: Config;
   error?: string;
+  /** The 3D models that its kinds can wear, with something that changes when a file does. */
+  models?: Record<string, string>;
+  /** What the person chose instead of what the world says. */
+  looks?: Record<string, Look>;
 }
 
 export interface Problem {
@@ -157,6 +169,9 @@ export interface Preview {
   earned?: Record<string, Record<string, number>>;
   replay?: string | null;
 }
+
+/** Send a file as it is. */
+export const upload = async <T>(path: string, file: Blob): Promise<T> => (await ask(path, { method: "POST", body: file })).json();
 
 /** The world that `wl dev` was started with. */
 export const firstWorld = new URLSearchParams(location.search).get("world");

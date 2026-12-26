@@ -226,3 +226,11 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .way code { display: block; margin: 0 12px 8px; padding: 7px 9px; max-height: 76px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: #0003; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; user-select: all; }
 .ideas { margin: 0; padding: 0 12px 6px; list-style: none; display: grid; gap: 4px; }
 .ideas button { width: 100%; height: auto; padding: 6px 9px; text-align: start; white-space: normal; line-height: 1.4; }
+
+/* 3D models */
+.looks { border-bottom: 1px solid var(--line); }
+.looks summary { padding: 8px 10px 6px; font-weight: 600; font-size: 11px; color: var(--dim); cursor: pointer; }
+.looks .setting select { min-width: 0; }
+.fine { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 2px 10px 6px; }
+.fine label { display: flex; gap: 5px; align-items: center; color: var(--dim); font-size: 11px; }
+.fine input { width: 100%; min-width: 0; height: 21px; padding: 0 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; color: var(--tx); }

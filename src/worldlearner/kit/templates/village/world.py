@@ -36,7 +36,7 @@ from torch import Tensor
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.blocks import nearest, stepped
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Kind, Model, SceneDescription, Shape, Value
 
 SECOND = 4  # ticks
 WIDE, DEEP = 13, 9  # squares of 1 metre
@@ -293,9 +293,10 @@ class Village(TickWorld[State]):
             x, y = _place(float(s.plant_x[w, i]), float(s.plant_y[w, i]))
             ripe = float(s.stock[w, i]) >= 1
             number = i % PLANTS
-            bodies.append(Body("bush" if i < PLANTS else "trunk", number, x, 0, y))
+            # Each plant is turned another way, and stands like that when it grows back.
+            bodies.append(Body("bush" if i < PLANTS else "trunk", number, x, 0, y, 2.4 * i))
             if ripe:
-                bodies.append(Body("berries" if i < PLANTS else "leaves", number, x, 0, y))
+                bodies.append(Body("berries" if i < PLANTS else "leaves", number, x, 0, y, 2.4 * i))
         for i in cast("list[int]", s.alive[w].nonzero()[:, 0].tolist()):
             x, y = _place(float(s.x[w, i]), float(s.y[w, i]))
             # Beside each other if several are on one square.
@@ -332,16 +333,32 @@ def _scene() -> SceneDescription:
         low=(-WIDE / 2, -DEEP / 2, 0.0),
         high=(WIDE / 2, DEEP / 2, 2.0),
         kinds=(
-            Kind("bush", (Shape("sphere", (0.7,), (0, 0, 0.25)),), color="green"),
-            Kind("berries", tuple(Shape("sphere", (0.17,), p) for p in berries), color="red"),
-            Kind("trunk", (Shape("cylinder", (0.22, 0.8), (0, 0, 0.4)),), color="gray"),
+            Kind(
+                "bush",
+                (Shape("sphere", (0.7,), (0, 0, 0.25)),),
+                color="green",
+                model=Model("berries", "bush", 0.9),
+            ),
+            Kind(
+                "berries",
+                tuple(Shape("sphere", (0.17,), p) for p in berries),
+                color="red",
+                model=Model("berries", "berries", 0.9),
+            ),
+            Kind(
+                "trunk",
+                (Shape("cylinder", (0.22, 0.8), (0, 0, 0.4)),),
+                color="gray",
+                model=Model("tree_round", "trunk", 0.42),
+            ),
             Kind(
                 "leaves",
                 (Shape("sphere", (1.0,), (0, 0, 1.2)), Shape("sphere", (0.7,), (0, 0, 1.7))),
                 color="green",
+                model=Model("tree_round", "leaves", 0.42),
             ),
-            Kind("farmer", person, about, color="gold"),
-            Kind("woodcutter", person, about, color="blue"),
+            Kind("farmer", person, about, color="gold", model=Model("person")),
+            Kind("woodcutter", person, about, color="blue", model=Model("person")),
         ),
         numbers=(
             Value("people", 0, 16),
@@ -349,4 +366,5 @@ def _scene() -> SceneDescription:
             Value("trades", 0, 100),
             Value("died_of_need", 0, 30),
         ),
+        ground="grass",
     )

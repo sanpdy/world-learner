@@ -19,6 +19,7 @@ type Vector = tuple[float, float, float]
 NOBODY = -1
 
 Form = Literal["box", "sphere", "capsule", "cylinder"]
+Ground = Literal["tiles", "grass", "sand", "snow", "stone"]
 Color = Literal["gray", "white", "red", "blue", "gold", "green", "orange", "purple", "dark"]
 
 
@@ -50,6 +51,28 @@ says what the letters mean. A dot is empty, and 1 and 2 are the light and the da
 that something belongs to."""
 
 
+class Model(NamedTuple):
+    """A 3D model to draw in place of the shapes, if whoever watches has one of this name.
+
+    Models are files of the person who watches, and no part of the world. So give shapes as well.
+    A model stands on the ground at its origin and looks along x.
+    """
+
+    name: str
+    part: str = ""
+    """Draw only this piece of it, without those that other kinds draw. COVERED draws nothing."""
+    scale: float = 0.0
+    """0 makes it as high as the shapes are."""
+    turn: float = 0.0
+    """Radians to the left, if it looks another way than along x."""
+    at: Vector = (0.0, 0.0, 0.0)
+    """How far to move it, in metres."""
+
+
+COVERED = "-"
+"""The `Model.part` of a kind that other kinds draw already."""
+
+
 @dataclasses.dataclass(frozen=True)
 class Kind:
     """What entities of one sort have in common."""
@@ -67,6 +90,8 @@ class Kind:
     """The value that says which of several looks it has. Each has as many pictures as the others,
     one after the other in `pictures`."""
     looks: int = 1
+    model: Model | None = None
+    """A 3D model to draw instead of the shapes, where there is one."""
 
     def __post_init__(self) -> None:
         if self.color not in (None, *get_args(Color)):
@@ -136,6 +161,8 @@ class SceneDescription:
     """Maps of squares, from the lowest to the highest. Only for scenes that are seen from above."""
     colors: Mapping[str, str] = dataclasses.field(default_factory=dict[str, str])
     """The letters in pictures, as #rrggbb."""
+    ground: Ground = "tiles"
+    """What everything stands on. With "tiles" it is a quiet floor indoors, or else outdoors."""
 
     def __post_init__(self) -> None:
         if self.layers and self.seen_from != "above":
@@ -150,6 +177,8 @@ class SceneDescription:
                     raise ValueError(f"a picture of {name} uses {sorted(unknown)}, without colors")
         if self.follow and self.follow not in {kind.name for kind in self.kinds}:
             raise ValueError(f"follow: there is no Kind {self.follow}")
+        if self.ground not in get_args(Ground):
+            raise ValueError(f"ground is one of {', '.join(get_args(Ground))}, not {self.ground!r}")
         if self.seen_from not in ("side", "above"):
             raise ValueError(f"seen_from is 'side' or 'above', not {self.seen_from!r}")
 
@@ -187,6 +216,7 @@ class SceneDescription:
                     kind.get("side", ""),
                     kind.get("look", ""),
                     kind.get("looks", 1),
+                    _model(kind.get("model")),
                 )
             )
         layers = tuple(
@@ -213,11 +243,19 @@ class SceneDescription:
             given.get("follow", ""),
             layers,
             given.get("colors", {}),
+            given.get("ground", "tiles"),
         )
 
 
 def _pictures(given: Sequence[Sequence[str]]) -> tuple[Picture, ...]:
     return tuple(tuple(picture) for picture in given)
+
+
+def _model(given: Sequence[Any] | None) -> Model | None:
+    if given is None:
+        return None
+    name, part, scale, turn, at = given
+    return Model(name, part, scale, turn, _vector(at))
 
 
 def _vector(given: Sequence[float]) -> Vector:

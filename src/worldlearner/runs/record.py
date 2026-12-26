@@ -266,7 +266,7 @@ def create(
         (partial / file).write_bytes(text)
         files.sync(partial / file)
     if code:
-        ignored = shutil.ignore_patterns("__pycache__", ".*", "runs")
+        ignored = shutil.ignore_patterns("__pycache__", ".*", "runs", "*.glb")
         shutil.copytree(code, partial / "source" / code.name, ignore=ignored)
         for path in (partial / "source").rglob("*"):
             files.sync_folder(path) if path.is_dir() else files.sync(path)
