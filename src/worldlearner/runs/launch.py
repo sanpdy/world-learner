@@ -142,6 +142,11 @@ def _completed(config: Mapping[str, Any], within: Path) -> Training:
     return dataclasses.replace(training, environment=dataclasses.replace(place, settings=settings))
 
 
+def try_out(config: Mapping[str, Any], within: Path) -> None:
+    """Refuse settings that do not fit, as `new` would, without recording a Run."""
+    _try_out(_completed(config, within), within)
+
+
 def _try_out(training: Training, within: Path) -> None:
     """Build the world and its networks once, so that what is wrong shows before a Run exists."""
     place = training.environment
@@ -457,6 +462,85 @@ def opponent(
     return learned(env, theirs, random if sample else None)
 
 
+def test(
+    name: str, config: Mapping[str, Any], *, episodes: int = 100, within: Path | None = None
+) -> dict[str, Any]:
+    """Play a world without any training: at random, and with the players that come with it.
+
+    This shows whether the rules work before anybody learns them. For each player it returns what
+    `play` measures, and for games of two sides also how often each of them beats each other.
+    """
+    within = within or Path.cwd()
+    training = _completed(
+        {**config, "environment": {**config["environment"], "name": name}}, within
+    )
+    place = training.environment
+    env = make(place.name, episodes, place.settings, within)
+    try:
+        spec = env.spec
+        blank = policies_by_group(make_policies(spec, training.ppo).to(env.device))
+        names = ["random", *spec.scripted]
+        starts = seeds(0, "test worlds", episodes)
+
+        def player(who: str) -> Player:
+            draws = torch.Generator(env.device)
+            draws.manual_seed(int(seeds(0, "test actions", 1)[0]))
+            return opponent(who, env, blank, env.device, draws)
+
+        found = {who: watch(env, player(who), starts) for who in names}
+        results: dict[str, Any] = {
+            "episodes": episodes,
+            "max_ticks": spec.max_ticks,
+            "players": {
+                who: {
+                    "groups": summary(played._asdict()),
+                    "events": played.events,
+                    "course": played.course,
+                    "failed_worlds": played.failed_worlds,
+                }
+                for who, played in found.items()
+            },
+        }
+    finally:
+        env.close()
+    if spec.sides == 2 and len(names) > 1:
+        pairs = [(a, b) for a in range(len(names)) for b in range(a)]
+        half = max(1, episodes // 2)
+        env = make(place.name, len(pairs) * 2 * half, place.settings, within)
+        try:
+            won = _tournament(env, [player(who) for who in names], pairs, half, 0)
+        finally:
+            env.close()
+        results["won"] = {
+            names[a]: {names[b]: float(won[a, b]) / (2 * half) for b in range(len(names)) if b != a}
+            for a in range(len(names))
+        }
+    return results
+
+
+def _tournament(
+    env: DenseEnv,
+    players: Sequence[Player],
+    pairs: Sequence[tuple[int, int]],
+    half: int,
+    seed: int,
+) -> Tensor:
+    """`won[a, b]`: how much a scored against b. Every pair plays `half` starts from each side, so
+    `env` needs `len(pairs) * 2 * half` worlds."""
+    spec = env.spec
+    # Every start twice, with the sides swapped.
+    seats = [pair for a, b in pairs for _ in range(half) for pair in ((a, b), (b, a))]
+    # Whoever takes no side goes with the first one.
+    side = {k: g.side if g.rivals else (0,) * g.slots for k, g in spec.groups.items()}
+    who = {k: torch.tensor(seats, device=env.device)[:, list(v)] for k, v in side.items()}
+    starts = seeds(seed, "rating worlds", half).repeat_interleave(2).repeat(len(pairs))
+    played = watch(env, seated(players, who), starts)
+    won = torch.zeros(len(players), len(players), dtype=torch.float64)
+    for (world, which), score in team_scores(spec, played).items():
+        won[seats[world][which], seats[world][1 - which]] += score
+    return won
+
+
 def rate(
     run: Run, *, games: int = 40, versions: int = 8, others: Sequence[Rival] = (), seed: int = 0
 ) -> dict[str, Any]:
@@ -487,18 +571,9 @@ def rate(
         random = torch.Generator(device).manual_seed(int(seeds(seed, "rating actions", 1)[0]))
         blank = policies_by_group(make_policies(spec, training.ppo).to(device))
         players = [opponent(who, env, blank, device, random) for who in versus]
-        # Every start twice, with the sides swapped.
-        seats = [pair for a, b in pairs for _ in range(half) for pair in ((a, b), (b, a))]
-        # Whoever takes no side goes with the first one.
-        side = {k: g.side if g.rivals else (0,) * g.slots for k, g in spec.groups.items()}
-        who = {k: torch.tensor(seats, device=env.device)[:, list(v)] for k, v in side.items()}
-        starts = seeds(seed, "rating worlds", half).repeat_interleave(2).repeat(len(pairs))
-        played = watch(env, seated(players, who), starts)
+        won = _tournament(env, players, pairs, half, seed)
     finally:
         env.close()
-    won = torch.zeros(len(versus), len(versus), dtype=torch.float64)
-    for (world, which), score in team_scores(spec, played).items():
-        won[seats[world][which], seats[world][1 - which]] += score
     table = [
         {
             "name": _named(who),

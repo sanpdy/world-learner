@@ -3,7 +3,7 @@
 from .adapters import DenseAsEvents, SingleAgent, SingleStep
 from .config import BadConfig, build
 from .conformance import Problem, Report, check_dense, check_events
-from .dense import DenseEnv, HasScripted, Outcome, Playable, Power, Ready, Step
+from .dense import DenseEnv, HasScripted, Outcome, Playable, Power, Ready, Step, Telling
 from .events import Decision, EventEnv, Events, Life, Refusal, Reply, Resolution, Result
 from .registry import Between, blame, complete, environment, find, forget, limits, make
 from .seeds import seeds
@@ -38,6 +38,7 @@ __all__ = [
     "SingleAgent",
     "SingleStep",
     "Step",
+    "Telling",
     "Tensors",
     "blame",
     "build",

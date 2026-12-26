@@ -9,7 +9,10 @@ import hmac
 import math
 import re
 import secrets
+import shlex
 import socket
+import subprocess
+import sys
 import webbrowser
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -33,9 +36,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
 from worldlearner.kit import templates
-from worldlearner.runs import Run, Status, live, presets
+from worldlearner.runs import Run, Status, experiment, live, presets
+from worldlearner.runs.jobs import Jobs, Refused
 
-from .jobs import Jobs, Refused
 from .previews import Previews
 from .sessions import Sessions
 
@@ -247,6 +250,33 @@ def make_app(
         met = [rival(who) for who in cast("list[Any]", others)]
         return jobs.rate(run_of(request).id, games, met).describe()
 
+    def experiments(_: Request) -> Any:
+        return [experiment.standing(path) for path in experiment.experiments(root)[:20]]
+
+    def new_experiment(_: Request, given: Mapping[str, Any]) -> Any:
+        """Go on with the experiment `id`, or start one that tries the values in `vary`."""
+        if given.get("id"):
+            wanted = _need(given, "id", str)
+            if wanted not in {path.stem for path in experiment.experiments(root)}:
+                raise LookupError(f"there is no experiment {wanted}")
+            return {"id": jobs.experiment(wanted, {}, 1, {})}
+        world, vary = _need(given, "world", str), cast("dict[str, Any]", _need(given, "vary", dict))
+        presets.config(world, within)  # says so if there is none
+        if not vary or not all(
+            isinstance(v, list) and len(cast("list[Any]", v)) for v in vary.values()
+        ):
+            raise ValueError("vary must hold a list of values for each setting")
+        changes, name, seeds = _common({**given, "seed": given.get("seeds")})
+        return {"id": jobs.experiment(world, vary, seeds, changes, name or "")}
+
+    def assist(_: Request) -> Any:
+        """How to let an AI assistant use this folder: the program to start, and its arguments."""
+        folders = [f"--folder={within}", f"--root={root.absolute()}"]
+        arguments = ["-m", "worldlearner", "mcp", *folders]
+        whole = [sys.executable, *arguments]
+        line = subprocess.list2cmdline(whole) if sys.platform == "win32" else shlex.join(whole)
+        return {"command": sys.executable, "args": arguments, "line": line}
+
     def rival(who: Any) -> str:
         """Checked here, because it becomes an argument of a command."""
         if not isinstance(who, str):
@@ -266,6 +296,9 @@ def make_app(
         Route("/api/worlds", _change(new_world), methods=["POST"]),
         Route("/api/worlds/{world}/preview", _change(preview), methods=["POST"]),
         Route("/api/worlds/{world}/preview/{name}", _answer(preview_replay)),
+        Route("/api/experiments", _answer(experiments)),
+        Route("/api/experiments", _change(new_experiment), methods=["POST"]),
+        Route("/api/assist", _answer(assist)),
         Route("/api/play", _change(play), methods=["POST"]),
         Route("/api/play/{id}", _answer(watch)),
         Route("/api/play/{id}", _change(tell), methods=["POST"]),

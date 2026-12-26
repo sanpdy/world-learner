@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .experiment import FOLDER
+
 NAME = re.compile(r"[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*")
 
 
@@ -57,6 +59,20 @@ class Jobs:
     ) -> str:
         return self._start_run(["fork", run, f"--checkpoint={step}"], changes, name, seed)
 
+    def experiment(
+        self,
+        world: str,
+        vary: Mapping[str, Sequence[Any]],
+        seeds: int,
+        changes: Mapping[str, Any],
+        name: str = "",
+    ) -> str:
+        """Start an experiment, and return its id."""
+        command = ["try", world, f"--seeds={seeds}"]
+        for setting, values in vary.items():
+            command.append(f"--vary={_checked(setting)}={json.dumps(list(values))[1:-1]}")
+        return self._start_run(command, changes, name, None, f"{FOLDER}/{{}}.json")
+
     def resume(self, run: str) -> str:
         return self._start_run(["resume", run], {}, None, None)
 
@@ -75,9 +91,14 @@ class Jobs:
         return [job.describe() for job in self._jobs]
 
     def _start_run(
-        self, command: Sequence[str], changes: Mapping[str, Any], name: str | None, seed: int | None
+        self,
+        command: Sequence[str],
+        changes: Mapping[str, Any],
+        name: str | None,
+        seed: int | None,
+        record: str = "{}/run.json",
     ) -> str:
-        """Start training, and return the id of the Run once it is recorded."""
+        """Start training, and return the id of the Run once it is recorded in the file `record`."""
         options = [f"--set={_checked(key)}={json.dumps(value)}" for key, value in changes.items()]
         if name:
             options.append(f"--name={name}")
@@ -88,7 +109,7 @@ class Jobs:
         while time.monotonic() < deadline:
             ended = job.process.poll()
             first, newline, _ = job.log.read_text("utf-8", "replace").partition("\n")
-            if newline and (self._root / first.strip() / "run.json").exists():
+            if newline and (self._root / record.format(first.strip())).exists():
                 run = first.strip()
                 self._jobs[self._jobs.index(job)] = Job(
                     job.id, run, job.command, job.process, job.log

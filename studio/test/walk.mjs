@@ -135,6 +135,24 @@ try {
   await page.getByLabel("gravity").fill("6");
   await page.waitForTimeout(3000);
   await picture("11-tried");
+  // Several values in one setting are an experiment.
+  await page.getByLabel("gravity").fill("25");
+  await page.getByLabel("steps", { exact: true }).fill("40000");
+  await page.getByLabel("rate", { exact: true }).fill("0.001, 0.0003");
+  await button("Try all, 2 Runs").click();
+  const tries = page.getByRole("region", { name: "Experiment" });
+  await tries.getByText("2 Runs", { exact: true }).waitFor({ timeout: 90_000 });
+  must((await tries.locator("tbody tr").count()) === 2, "each value has a row");
+  await tries.getByText(/One seed each/).waitFor();
+  await tries.locator("tbody tr").first().click();
+  await page.getByRole("region", { name: "What happens in an episode" }).waitFor();
+  await picture("11-experiment");
+  say("an experiment ranks two values");
+  await page.evaluate("document.activeElement.blur()");
+  await page.keyboard.press("a");
+  await page.getByText(/^claude mcp add worldlearner -- .* mcp /).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("1");
   await page.locator("header").click({ position: { x: 400, y: 10 } });
   await page.evaluate("document.activeElement.blur()");
 
@@ -211,7 +229,8 @@ try {
   await picture("14-all-worlds");
   await page.locator(".left h3 button", { hasText: "meteors" }).click();
   must((await world.inputValue()) === "meteors", "the Runs of all worlds are shown by world");
-  await page.locator(".left .row", { hasText: "meteors" }).first().click();
+  // The oldest: the Runs of the experiment were trained after the edit.
+  await page.locator(".left .row", { hasText: "meteors" }).last().click();
   await page.keyboard.press("2");
   await page.getByText("edited since").waitFor();
   say("the Run says that its world has changed");

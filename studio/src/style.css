@@ -214,3 +214,15 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .told small { width: 38px; flex: none; text-align: end; }
 .told[data-what="war"] span, .told[data-what="fell"] span, .told[data-what="revolt"] span { color: #e58a9b; }
 .told[data-what="learned"] span, .told[data-what="founded"] span { color: var(--gold); }
+
+/* Experiments and assistants */
+.tries { border-bottom: 1px solid var(--line); }
+.tries .head, .way .head { display: flex; gap: 10px; align-items: center; padding: 6px 10px 4px; }
+.tries .head .dim { color: var(--dim); }
+.setting em.tries-many { color: var(--gold); }
+.tries .bar { width: 22%; min-width: 60px; }
+.tries .bar i { display: block; height: 6px; border-radius: 3px; background: var(--gold); opacity: .75; }
+.way .head { justify-content: space-between; padding: 4px 12px; }
+.way code { display: block; margin: 0 12px 8px; padding: 7px 9px; max-height: 76px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: #0003; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; user-select: all; }
+.ideas { margin: 0; padding: 0 12px 6px; list-style: none; display: grid; gap: 4px; }
+.ideas button { width: 100%; height: auto; padding: 6px 9px; text-align: start; white-space: normal; line-height: 1.4; }

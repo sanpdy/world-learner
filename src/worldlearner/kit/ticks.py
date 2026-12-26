@@ -106,7 +106,7 @@ class Spot(NamedTuple):
 
 
 _TAKEN = {
-    *("_powers", "_waiting"),
+    *("_powers", "_waiting", "_events"),
     *("_scripted", "_limit", "_scene", "_ticks", "_episode", "_seeds"),
     *("_state", "_shapes", "_who", "_count"),
 }
@@ -144,6 +144,7 @@ class TickWorld[S](ABC):
         self._scripted = dict(scripted or {})
         self._powers = {power.name: (power, act) for power, act in (powers or {}).items()}
         self._waiting: list[tuple[str, Spot]] = []
+        self._events: Mapping[str, Tensors] = {}
         self.spec = EnvSpec(
             name, dict(groups), max_ticks, 2 * repeatable, scripted=tuple(self._scripted)
         )
@@ -227,6 +228,14 @@ class TickWorld[S](ABC):
             raise LookupError(f"{self.spec.name} has no power {name}, only {known}")
         self._waiting.append((name, Spot(world, x, y, size)))
 
+    @property
+    def happened(self) -> Mapping[str, Tensors]:
+        return self._events
+
+    def figures(self, world: int) -> Mapping[str, float]:
+        names = [value.name for value in self._scene.description.numbers]
+        return dict(zip(names, self.numbers(self._state, world), strict=True))
+
     def endless(self) -> None:
         self._limit = 2**62
 
@@ -255,6 +264,7 @@ class TickWorld[S](ABC):
         self._ticks = self._ticks + 1
         dice = Dice(self._seeds, self._episode, self._ticks)
         happened = self.tick(self._state, actions, dice)
+        self._events = happened.events
         for name, spot in self._waiting:
             self._powers[name][1](self._state, spot, dice)
         self._waiting.clear()

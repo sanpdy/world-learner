@@ -6,6 +6,8 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from worldlearner.kit.blocks import first_come
+
 from .maps import (
     BEACH,
     BUSH,
@@ -200,10 +202,7 @@ class Land:
 
     def first(self, at: Tensor, wants: Tensor, places: int) -> Tensor:
         """Of all who want something at the same place, one."""
-        slot = torch.arange(at.shape[1], device=self.device).expand_as(at)
-        best = torch.full((self.worlds, places), at.shape[1], device=self.device)
-        best = best.scatter_reduce(1, at, slot.where(wants, at.shape[1]), "amin")
-        return wants & (best.gather(1, at) == slot)
+        return first_come(at, wants, places)
 
     def put(self, s: State, at: Tensor, where: Tensor, what: Tensor) -> None:
         """Change the things on some squares, for at most one of those who are there."""

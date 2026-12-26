@@ -3,6 +3,7 @@
 export type Status = "running" | "finished" | "stopped" | "failed" | "interrupted" | "damaged";
 export type Json = null | boolean | number | string | Json[] | { [name: string]: Json };
 export type Config = { [name: string]: Json };
+export type Flat = Record<string, Json>;
 
 export interface Entry {
   id: string;
@@ -40,6 +41,10 @@ export interface Evaluation {
   against?: string;
   /** The same starts, with actions chosen in other ways. Older evaluations have none. */
   compared?: Record<string, Record<string, { return: number; score?: number }>>;
+  /** For each group, how often things happened in an episode. */
+  events?: Record<string, Record<string, number>>;
+  /** The numbers of the world at a few moments. */
+  course?: Record<string, number>[];
 }
 
 export interface Ratings {
@@ -93,6 +98,36 @@ export interface Metrics {
 
 /** What the settings of a world can be. */
 export type Limits = Record<string, { low?: number; high?: number; options?: Json[] }>;
+
+/** Several settings of a world, trained and measured next to each other. */
+export interface Experiment {
+  id: string;
+  name: string;
+  world: string;
+  state: "running" | "finished" | "interrupted";
+  done: number;
+  count: number;
+  seeds: number;
+  /** The Run that is learning now. */
+  running: string | null;
+  /** Who the opponent was, if the agents are rivals. */
+  against: string;
+  /** The best first. */
+  rows: {
+    name: string;
+    changes: Flat;
+    groups: Record<string, { by: "return" | "score"; mean: number; low: number; high: number }>;
+    runs: string[];
+  }[];
+  advice: string;
+}
+
+/** How an AI assistant gets to the worlds of this Studio. */
+export interface Assist {
+  command: string;
+  args: string[];
+  line: string;
+}
 
 export interface World {
   /** Only worlds in a folder have one. The others came with WorldLearner. */

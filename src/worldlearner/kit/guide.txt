@@ -4,9 +4,15 @@ A world is a folder with two files: world.py holds the rules, and training.json 
 
     wl new my_world --from runner    copy a template that already trains (wl new --help lists them)
     wl check my_world                look for mistakes, with the tick and the field where they are
+    wl test my_world                 play it without training: what is earned, what happens, how
+                                     its numbers change, and which scripted player beats which
+    wl look my_world                 the same in words: where everything is at a few moments
     wl dev my_world                  open the Studio, which plays the world again after every save
     wl train my_world                teach it
     wl evaluate last                 measure it, next to an agent that acts at random
+    wl try my_world --vary ppo.rate=0.001,0.0003 --seeds 2
+                                     train with every combination of some values, and rank them.
+                                     wl tried last shows the result
 
 Start from the template that is most like your idea:
 
@@ -60,6 +66,37 @@ Give a world powers, and you can change it while it runs:
 realm has 23 of them, in powers.py.
 
 
+DRAWING
+
+draw returns a Body for each thing: Body("fox", id, x=..., z=..., y=...). z is up in 3D and from the
+side. Seen from above (seen_from="above"), a map lies in x and y.
+
+- An agent is the Body whose kind is the name of its group and whose id is its slot. Then it can be
+  clicked on and gets its rewards shown.
+- Every kind needs a Kind in the list that the world gives, also each group:
+  Kind("fox", (Shape("sphere", (0.8,)),), (Value("health", 0, 3),), "red").
+- Sizes are whole lengths: a sphere has its diameter, a box x, y and z, a capsule or cylinder its
+  diameter and its length along z. A Shape can have a place on its Body, so an animal can have ears.
+- turn is in radians: seen from above it turns to the left, from the side it leans to the right.
+- The numbers in Body(values=...) follow the order of Kind.values.
+- A color that does not exist is refused, with the list of those that do.
+
+
+READY RULES
+
+worldlearner.kit.blocks holds rules that many worlds need, for all worlds at once:
+
+    nearest(count, x, y, of_x, of_y, wanted, scale=...)   what everybody sees of the nearest things
+    first_come(at, wants, things)                         of all who want a thing, one gets it
+    lucky(at, wants, things, luck)                        the same, but chance decides
+    newcomers(wants, free)                                a free slot for every newborn
+    had(born, parent)                                     and who the parents are
+    stepped(x, y, way, columns, rows)                     a step on a board in 8 directions (WAYS)
+
+Speeds that feel right: in 2D from the side, about 5 to 8 units per second and a gravity of 25. On a
+map of squares, 1 to 3 squares per second. An episode of 10 to 60 seconds learns fastest.
+
+
 THREE RULES
 
 1. Many worlds run at once. Every tensor starts with the dimension worlds, and what belongs to
@@ -111,6 +148,44 @@ worldlearner.kit.physics runs MuJoCo on the GPU, or on the CPU if there is none.
 qpos and qvel in the State, and pass moved.failed on to Happened: worlds that break down then end
 without anything being learned from them. Give agents angles, speeds and which way is up as they see
 it (up_of, as_seen_by), and not their place in the world.
+
+    body = Physics(xml, worlds, device, ticks_per_second)
+    moved = body.step(s.qpos, s.qvel, control)     control is [worlds, actuators]
+    moved.place, moved.speed, moved.sensors, moved.failed
+    body.kinds({"leg": "blue"})                    a Kind for every named geom, for the world's kinds
+    body.bodies(s.qpos[world])                     and their Bodies, for draw
+
+
+IS IT A GOOD WORLD?
+
+Give Happened events, such as events={"fox": {"caught": caught}}, and numbers(s, world), such as how
+many are alive. wl test and wl evaluate then say how often each happened in an episode and how the
+numbers went. A high return alone hides a dull or broken world.
+
+- Do the events that make it interesting happen, and more often with trained agents?
+- Do episodes end for the reason you intended, or does time always run out?
+- Do the numbers run away, or die out, while everybody acts at random?
+- Does the clever scripted player beat the simple one in wl test?
+
+wl evaluate uses the copy of world.py that the Run was trained with, not what you changed since.
+
+
+EXPERIMENTS
+
+One Run can be luck. wl try trains each combination of values with several seeds, one after another,
+measures all of them in the same episodes and says whether the best is surely better. In the Studio,
+type several values into one setting, such as 0.001, 0.0003. Ctrl+C or Stop interrupts it, and
+wl try ID goes on.
+
+Compare settings of learning (ppo.*), not returns of worlds with different rules: a higher return can
+also mean that the world is easier.
+
+
+WITH AN AI ASSISTANT
+
+wl mcp offers all of this to any assistant that can use MCP servers: it makes worlds, checks, tests
+and looks at them, trains and runs experiments. The Studio shows the line that connects yours, under
+World, Let an AI make it.
 
 
 IF IT DOES NOT LEARN

@@ -1,12 +1,13 @@
 """Measuring a policy without teaching it."""
 
+import statistics
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, cast
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import DenseEnv
+from worldlearner.core import DenseEnv, Telling
 from worldlearner.core.spec import places
 
 from .players import Player, learned, seated
@@ -25,6 +26,15 @@ class Played(NamedTuple):
     """For each group of rivals: 1 for a win, 0.5 for a draw and 0 for a loss of each agent."""
     seats: dict[str, list[tuple[int, int]]]
     """The world and the slot of each agent, in the same order."""
+    events: dict[str, dict[str, float]]
+    """For each group, how often each named moment happened, on average in an episode."""
+    course: list[dict[str, float]]
+    """The numbers of the world at a few moments: the `tick`, which share of the episodes was still
+    `going_on`, and the average of each number among some of those."""
+
+
+MOMENTS, LOOKED_AT = 5, 16
+"""How often to look at the numbers of a world, and of how many worlds."""
 
 
 def play(
@@ -92,9 +102,19 @@ def watch(
     lengths: dict[str, list[int]] = {name: [] for name in ready}
     scores: dict[str, list[float]] = {k: [] for k in ready if env.spec.groups[k].rivals}
     seats: dict[str, list[tuple[int, int]]] = {name: [] for name in ready}
-    for _ in range(limit):
+    telling = env if isinstance(env, Telling) else None
+    happened: dict[str, dict[str, Tensor]] = {name: {} for name in ready}
+    last = (env.spec.max_ticks or 0) - 1  # the numbers after it are those of the next episode
+    moments = {round(last * i / (MOMENTS - 1)) for i in range(MOMENTS)} if last > 0 else {0}
+    course = [_look(telling, open_worlds, 0)] if telling else []
+    for tick in range(1, limit + 1):
         step = env.step(player(ready))
         after_step()
+        for name, named in telling.happened.items() if telling else ():
+            here = open_worlds[:, None] & (counted[name] if counted else True)
+            for event, mask in named.items():
+                total = happened[name].get(event, 0)
+                happened[name][event] = total + (mask & here).sum()
         ready = step.ready
         error = (step.world_error != 0) & open_worlds
         failed += int(error.sum())
@@ -120,8 +140,24 @@ def watch(
         open_worlds &= ~step.world_ended & ~error
         if not open_worlds.any():
             break
+        if telling and tick in moments:
+            course.append(_look(telling, open_worlds, tick))
     terms: dict[str, dict[str, float]] = {}
     for name, group in env.spec.groups.items():
         means = cast("list[float]", (earned[name] / max(1, len(returns[name]))).tolist())
         terms[name] = dict(zip(group.reward_terms, means, strict=True))
-    return Played(returns, lengths, terms, failed, int(open_worlds.sum()), scores, seats)
+    events = {
+        name: {event: float(total) / env.num_worlds for event, total in named.items()}
+        for name, named in happened.items()
+    }
+    course = [moment for moment in course if len(moment) > 2]
+    left = int(open_worlds.sum())
+    return Played(returns, lengths, terms, failed, left, scores, seats, events, course)
+
+
+def _look(world: Telling, going_on: Tensor, tick: int) -> dict[str, float]:
+    """The average of the numbers of some worlds."""
+    chosen = cast("list[int]", going_on.nonzero()[:LOOKED_AT, 0].tolist())
+    seen = [world.figures(number) for number in chosen]
+    means = {name: statistics.fmean(figures[name] for figures in seen) for name in seen[0]}
+    return {"tick": tick, "going_on": float(going_on.float().mean()), **means}

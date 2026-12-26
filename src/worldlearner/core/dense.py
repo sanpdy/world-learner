@@ -80,6 +80,20 @@ class HasScripted(Protocol):
         ...
 
 
+@runtime_checkable
+class Telling(Protocol):
+    """An environment that says more than rewards: what happened, and how things stand."""
+
+    @property
+    def happened(self) -> Mapping[str, Tensors]:
+        """For each group, the named moments of the last step, true for whom they happened to."""
+        ...
+
+    def figures(self, world: int) -> Mapping[str, float]:
+        """The numbers of one world as it is now, such as its score or how many live there."""
+        ...
+
+
 class Power(NamedTuple):
     """Something that a person can do to a world that is running, from outside of it."""
 

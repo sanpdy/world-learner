@@ -34,6 +34,7 @@ import torch
 from torch import Tensor
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
+from worldlearner.kit.blocks import nearest, stepped
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -50,7 +51,6 @@ CHILD = 3.0  # how much food and wood a child costs
 ADULT = 40  # ticks
 OLD = 240  # ticks, and up to half as much again
 NEAR = 1.5  # metres
-MOVES = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
 REST, WORK, OFFER, RAISE = range(4)
 
 
@@ -111,7 +111,6 @@ class Village(TickWorld[State]):
         self.farmer = torch.arange(2 * places, device=self.device) < places
         self.bush = torch.arange(2 * PLANTS, device=self.device) < PLANTS
         self.mine = self.farmer[:, None] == self.bush  # which plants a person can use
-        self.moves = torch.tensor(MOVES, device=self.device).float().T
 
     def _split(self, value: Tensor) -> dict[str, Tensor]:
         """What belongs to all people, for each group."""
@@ -190,8 +189,8 @@ class Village(TickWorld[State]):
         own = torch.where(self.farmer, s.food, s.wood)
         s.offers = (do == OFFER) & (own >= TRADE)
         far = self._partners(s, s.offers)
-        nearest = far.argmin(2)
-        mutual = nearest.gather(1, nearest) == torch.arange(far.shape[1], device=self.device)
+        partner = far.argmin(2)
+        mutual = partner.gather(1, partner) == torch.arange(far.shape[1], device=self.device)
         trades = far.isfinite().any(2) & mutual
         given = torch.where(trades, TRADE, 0.0)
 
@@ -207,8 +206,7 @@ class Village(TickWorld[State]):
         starved = before & (s.health <= 0)
         s.alive = before & ~starved & (s.age < s.lifespan)
 
-        x = (s.x + self.moves[0][move]).clamp(0, WIDE - 1)
-        y = (s.y + self.moves[1][move]).clamp(0, DEEP - 1)
+        x, y = stepped(s.x, s.y, move, WIDE, DEEP)
         s.x, s.y = torch.where(s.alive, x, s.x), torch.where(s.alive, y, s.y)
 
         parent = self._births(s, s.alive & (do == RAISE), ~before, dice)
@@ -273,22 +271,16 @@ class Village(TickWorld[State]):
         same = torch.where(self.farmer, farmers, woodcutters) / self.places
         other = torch.where(self.farmer, woodcutters, farmers) / self.places
 
-        def nearest(x: Tensor, y: Tensor, wanted: Tensor, *more: Tensor) -> Tensor:
-            """The three nearest ones: how far to the right and up they are, and more about them."""
-            dx, dy = x[:, None] - s.x[..., None], y[:, None] - s.y[..., None]
-            far, which = torch.hypot(dx, dy).where(wanted, torch.inf).topk(3, dim=2, largest=False)
-            about = [dx.gather(2, which) / 5, dy.gather(2, which) / 5]
-            about += [m[:, None].expand_as(dx).gather(2, which) for m in more]
-            return torch.stack(about, -1).where(far.isfinite()[..., None], 0)
-
         ripe = self.mine & (s.stock[:, None] >= 1)
         strangers = (self.farmer[:, None] != self.farmer) & s.alive[:, None]
         seen = {
             "me": torch.stack(me, -1),
             "village": torch.stack([same, other], -1),
-            "plants": nearest(s.plant_x, s.plant_y, ripe, s.stock / FULL),
+            "plants": nearest(3, s.x, s.y, s.plant_x, s.plant_y, ripe, s.stock / FULL, scale=5),
             "partners": nearest(
-                *(s.x, s.y, strangers, s.offers.float(), s.food / CARRY, s.wood / CARRY)
+                *(3, s.x, s.y, s.x, s.y, strangers, s.offers.float(), s.food / CARRY),
+                s.wood / CARRY,
+                scale=5,
             ),
         }
         parts = {name: self._split(value) for name, value in seen.items()}

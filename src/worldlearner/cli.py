@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from worldlearner import doctor, runs
 from worldlearner.kit import templates
@@ -64,6 +64,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     check = command("check", _check, "Look for mistakes in a world.")
     check.add_argument("world")
+    test = command(
+        "test",
+        _test,
+        "Play a world without training: at random, and with the players that come with it.",
+        "set",
+    )
+    test.add_argument("world")
+    test.add_argument("--episodes", type=int, default=100)
+    look = command("look", _look, "Tell in words where everything is during an episode.", "set")
+    look.add_argument("world")
+    look.add_argument("--by", default="", help="random or a scripted player (default: the best)")
+    look.add_argument("--moments", type=int, default=4)
+    look.add_argument("--seed", type=int, default=0)
     dev = command("dev", _studio, "Open the Studio on a world, and play it again as you edit it.")
     dev.add_argument("world")
     preview = command(
@@ -88,6 +101,23 @@ def _parser() -> argparse.ArgumentParser:
     train.add_argument(
         "--show", action="store_true", help="list every setting and its value, without training"
     )
+    trying = command(
+        "try",
+        _try,
+        "Train a world with several settings, and see which works best.",
+        *("set", "name", "root"),
+    )
+    trying.add_argument("world", help="or the id of an experiment that was interrupted")
+    trying.add_argument(
+        "--vary",
+        action="append",
+        default=[],
+        metavar="NAME=VALUES",
+        help="values to try, such as ppo.rate=0.001,0.0003. Repeat it for every combination",
+    )
+    trying.add_argument("--seeds", type=int, default=1, help="Runs with each (default: 1)")
+    tried = command("tried", _tried, "What the experiments found, newest first.", "root")
+    tried.add_argument("experiment", nargs="?", default="", help="its id, or 'last'")
     command("resume", _resume, "Continue a Run that was interrupted or stopped.", "run", "root")
     command("stop", _stop, "Ask a Run to save and stop, wherever it is running.", "run", "root")
     studio = command("studio", _studio, "Open the Studio.")
@@ -137,6 +167,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="RUN@STEP",
         help="somebody else who takes part. Can be repeated",
     )
+    mcp = command(
+        "mcp",
+        _mcp,
+        "Let an AI assistant make worlds and experiments. The assistant starts this itself.",
+    )
+    mcp.add_argument("--folder", type=Path, default=Path(), help="with the worlds (default: here)")
+    mcp.add_argument("--root", type=Path, help="the folder with Runs (default: runs, in there)")
     command("runs", _runs, "List the recorded Runs, newest first.", "root")
     copying = command("copy", _copy, "Copy a Run into another folder of Runs.", "run", "root")
     copying.add_argument("to", type=Path)
@@ -164,7 +201,7 @@ _ARGUMENTS: dict[str, Callable[[argparse.ArgumentParser], object]] = {
 
 
 def _guide(_: argparse.Namespace) -> int:
-    print((Path(templates.__file__).parents[1] / "guide.txt").read_text("utf-8"), end="")
+    print(templates.guide(), end="")
     return 0
 
 
@@ -217,6 +254,131 @@ def _check(arguments: argparse.Namespace) -> int:
         if not endings:
             print("  so what happens at the end of one was not tested")
     return not report.ok
+
+
+def _test(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import launch
+
+    _use_few_threads()
+    config = _changed(presets.config(arguments.world, Path.cwd()), arguments.set)
+    results = launch.test(arguments.world, config, episodes=arguments.episodes)
+    for who, found in results["players"].items():
+        print(f"{who}: {results['episodes']} episodes")
+        for group, row in found["groups"].items():
+            paid = ", ".join(f"{term} {value:.2f}" for term, value in row["terms"].items())
+            print(f"  {group} earns {row['return']:.2f} in {row['ticks']:.0f} ticks: {paid}")
+        _print_life(found["events"], found["course"])
+        if found["failed_worlds"]:
+            print(f"  failed worlds: {found['failed_worlds']}")
+    for who, met in results.get("won", {}).items():
+        print(f"{who} wins " + ", ".join(f"{100 * v:.0f} % against {o}" for o, v in met.items()))
+    return 0
+
+
+def _look(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs.look import look
+
+    _use_few_threads()
+    config = _changed(presets.config(arguments.world, Path.cwd()), arguments.set)
+    more = {"by": arguments.by, "moments": arguments.moments, "seed": arguments.seed}
+    print(look(arguments.world, config, Path.cwd(), **more))
+    return 0
+
+
+def _mcp(arguments: argparse.Namespace) -> int:
+    from worldlearner.assist import Toolbox, mcp
+
+    folder = arguments.folder.absolute()
+    if not folder.is_dir():
+        raise LookupError(f"there is no folder {folder}")
+    # The protocol is UTF-8 on every system.
+    said = open(sys.stdout.fileno(), "w", encoding="utf-8", newline="\n", closefd=False)  # noqa: SIM115
+    given = open(sys.stdin.fileno(), encoding="utf-8", closefd=False)  # noqa: SIM115
+    # Whatever else is printed must not end up among the messages.
+    sys.stdout = sys.stderr
+    mcp.serve(Toolbox(folder, arguments.root or folder / "runs"), given, said)
+    return 0
+
+
+def _print_life(
+    events: Mapping[str, Mapping[str, float]], course: Sequence[Mapping[str, float]]
+) -> None:
+    """What happens in an episode, and how its numbers change."""
+    for group, named in events.items():
+        if named:
+            often = ", ".join(f"{event} {count:.1f}" for event, count in named.items())
+            print(f"  {group} in an episode: {often}")
+    if len(course) > 1 and len(course[0]) > 2:
+        ticks = "".join(f" {moment['tick']:>9.0f}" for moment in course)
+        print(f"  {'at tick':<16}{ticks}")
+        print(
+            f"  {'still going on':<16}" + "".join(f" {100 * m['going_on']:>7.0f} %" for m in course)
+        )
+        for name in [name for name in course[0] if name not in ("tick", "going_on")]:
+            print(f"  {name:<16}" + "".join(f" {moment[name]:>9.1f}" for moment in course))
+
+
+def _try(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import experiment
+
+    _use_few_threads()
+    known = {path.stem: path for path in experiment.experiments(arguments.root)}
+    if arguments.world in known and not arguments.vary:
+        path = known[arguments.world]
+    else:
+        config = _changed(presets.config(arguments.world, Path.cwd()), arguments.set)
+        pairs = [_pair(text) for text in arguments.vary]
+        path = experiment.plan(
+            arguments.root,
+            arguments.world,
+            config,
+            {name: experiment.values(text) for name, text in pairs},
+            seeds=arguments.seeds,
+            name=arguments.name or "",
+        )
+    print(path.stem, flush=True)  # first, because the Studio reads it
+    done = experiment.carry_out(path, _teach, report=lambda text: print(text, flush=True))
+    if not done:
+        print(f"stopped. `wl try {path.stem}` goes on")
+    _print_standing(experiment.standing(path))
+    return 0
+
+
+def _tried(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import experiment
+
+    found = experiment.experiments(arguments.root)
+    wanted = arguments.experiment
+    if not wanted:
+        for path in found:
+            about = experiment.standing(path)
+            best = about["rows"][0]["name"] if about["rows"][0]["groups"] else ""
+            print(f"{path.stem}  {about['state']}, {about['done']} of {about['count']}  {best}")
+        if not found:
+            print(f"no experiments in {arguments.root}. `wl try` makes one")
+        return 0
+    chosen = found[:1] if wanted == "last" else [p for p in found if p.stem.startswith(wanted)]
+    if len(chosen) != 1:
+        raise LookupError(f"there is {'no' if not chosen else 'more than one'} experiment {wanted}")
+    _print_standing(experiment.standing(chosen[0]))
+    return 0
+
+
+def _print_standing(about: Mapping[str, Any]) -> None:
+    met = f", won against {about['against']}" if about["against"] else ""
+    print(f"{about['name']}: {about['state']}, {about['done']} of {about['count']} Runs{met}")
+    width = max(len(row["name"]) for row in about["rows"])
+    for row in about["rows"]:
+        cells = [f"{group} {_result(one)}" for group, one in row["groups"].items()]
+        print(f"  {row['name']:<{width}}  " + ("   ".join(cells) or "not yet"))
+    if about["advice"]:
+        print(about["advice"])
+
+
+def _result(one: Mapping[str, Any]) -> str:
+    times, unit = (100, " %") if one["by"] == "score" else (1, "")
+    parts = [f"{times * one[part]:.{0 if unit else 2}f}{unit}" for part in ("mean", "low", "high")]
+    return parts[0] if one["low"] == one["high"] else f"{parts[0]} ({parts[1]} to {parts[2]})"
 
 
 def _preview(arguments: argparse.Namespace) -> int:
@@ -319,6 +481,7 @@ def _evaluate(arguments: argparse.Namespace) -> int:
             paid = [f"{row['terms'][term]:.2f}" for term in terms]
             score = [f"{100 * row['score']:.0f} %"] if wins else []
             print(_row(way, [*score, *main, f"{row['ticks']:.0f}", *paid]))
+    _print_life(results["events"], results["course"])
     for name in results["replays"]:
         print(run.folder / "replays" / name)
     for problem in ("failed_worlds", "unfinished_worlds"):
@@ -389,35 +552,45 @@ def _find_checkpoint(run: "Run", arguments: argparse.Namespace) -> "Checkpoint":
     return saved[arguments.checkpoint]
 
 
-def _changed(config: dict[str, Any], changes: Sequence[str]) -> dict[str, Any]:
+def _changed(config: dict[str, Any], given: Sequence[str]) -> dict[str, Any]:
     """Apply changes like `ppo.rate=0.001`. Whether they make sense is checked afterwards."""
-    for change in changes:
-        path, equals, text = change.partition("=")
-        if not equals:
-            raise ValueError(f"{change!r} is not NAME=VALUE")
+    changes: dict[str, Any] = {}
+    for change in given:
+        path, text = _pair(change)
         try:
-            value = json.loads(text)
+            changes[path] = json.loads(text)
         except json.JSONDecodeError:
-            value = text
-        *parents, name = path.split(".")
-        place = config
-        for parent in parents:
-            inner = place.setdefault(parent, {})
-            if not isinstance(inner, dict):
-                raise ValueError(f"{path}: {parent} is a single value, not a group")
-            place = cast("dict[str, Any]", inner)
-        place[name] = value
-    return config
+            changes[path] = text
+    return presets.changed(config, changes)
+
+
+def _pair(change: str) -> tuple[str, str]:
+    path, equals, text = change.partition("=")
+    if not equals:
+        raise ValueError(f"{change!r} is not NAME=VALUE")
+    return path, text
 
 
 def _work(run: "Run", about: str = "") -> int:
-    """Train in the foreground. Ctrl+C finishes the update, saves and stops; twice stops at once."""
-    from worldlearner.runs import launch
-
+    """Train in the foreground."""
     _use_few_threads()
     print(run.id, flush=True)  # first, because the Studio reads it
     if about:
         print(about, flush=True)
+    status = _teach(run)
+    print(status)
+    if status is runs.Status.FINISHED:
+        root = run.folder.parent
+        place = "" if root == Path("runs") else f" --root {root}"
+        print(f"  wl evaluate {run.id}{place}    how good it is, next to acting at random")
+    return 0
+
+
+def _teach(run: "Run") -> runs.Status:
+    """Train and print how it goes. Ctrl+C finishes the update, saves and stops; twice stops at
+    once."""
+    from worldlearner.runs import launch
+
     asked = False
 
     def ask(_: int, frame: "FrameType | None") -> None:
@@ -448,12 +621,6 @@ def _work(run: "Run", about: str = "") -> int:
 
     before = signal.signal(signal.SIGINT, ask)
     try:
-        status = launch.train(run, stop=lambda: asked, report=report)
+        return launch.train(run, stop=lambda: asked, report=report)
     finally:
         signal.signal(signal.SIGINT, before)
-    print(status)
-    if status is runs.Status.FINISHED:
-        root = run.folder.parent
-        place = "" if root == Path("runs") else f" --root {root}"
-        print(f"  wl evaluate {run.id}{place}    how good it is, next to acting at random")
-    return 0

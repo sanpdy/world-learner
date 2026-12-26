@@ -227,6 +227,27 @@ def test_a_world_is_made_and_shown(tmp_path: Path) -> None:
     assert api.get(f"/api/runs/{run}").json()["code"] == "changed"
 
 
+def test_an_experiment_is_started_and_shown(tmp_path: Path) -> None:
+    api = Api(tmp_path)
+    api.post("/api/worlds", json={"name": "game", "template": "runner"})
+    changes = {"steps": 256, "environment.worlds": 4, "sample_ticks": 5}
+    given = {"world": "game", "vary": {"ppo.rate": [0.001, 0.0003]}, "seeds": 1, "changes": changes}
+    started = api.post("/api/experiments", json=given).json()["id"]
+    wait_for(lambda: api.get("/api/experiments").json()[0]["state"] == "finished")
+    (found,) = api.get("/api/experiments").json()
+    assert found["id"] == started and len(found["rows"]) == 2
+    assert len(api.get("/api/runs").json()["runs"]) == 2
+
+    wrong = {**given, "vary": {"environment.settings.rocks": [999]}}
+    refused = api.post("/api/experiments", json=wrong)
+    assert refused.status_code >= 400 and "rocks can be 1 to 20" in refused.text
+    assert api.post("/api/experiments", json={**given, "vary": {}}).status_code == 400
+    assert api.post("/api/experiments", json={**given, "world": "x"}).status_code == 404
+    assert api.post("/api/experiments", json={"id": "../x"}).status_code == 404
+    line = api.get("/api/assist").json()["line"]
+    assert "worldlearner mcp" in line and str(tmp_path) in line
+
+
 def test_training_goes_on_when_the_server_is_killed(tmp_path: Path) -> None:
     server = subprocess.Popen(
         [sys.executable, "-m", "worldlearner", "studio", "--no-browser", f"--root={tmp_path}"],

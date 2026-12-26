@@ -15,6 +15,11 @@ TEMPLATES = {
 }
 
 
+def guide() -> str:
+    """How worlds are made, on one page."""
+    return (Path(__file__).parents[1] / "guide.txt").read_text("utf-8")
+
+
 def copy(template: str, folder: Path) -> None:
     """Make a new world folder from a template."""
     if template not in TEMPLATES:

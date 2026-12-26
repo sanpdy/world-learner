@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { firstWorld, get, post, type Config, type Detail, type Entry, type Preview, type Status, type World } from "./api";
+import { firstWorld, get, post, type Config, type Detail, type Entry, type Json, type Preview, type Status, type World } from "./api";
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
 import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
+import { Assistant, Experiments, Life, useExperiments } from "./make";
 import { About, Chronicle, PACES, Sides, Tools, useSession, type Session } from "./play";
 import type { Frame, Power, Replay } from "./replay";
-import { flatten, Settings, wrong, type Flat } from "./settings";
+import { flatten, Settings, split, wrong, type Flat } from "./settings";
 import { Viewport } from "./viewport";
 
 const MODES = ["Build", "Train", "Evaluate", "Play"] as const;
@@ -56,7 +57,7 @@ export function App() {
   const [follow, setFollow] = useKept("follow", true);
   const [flat, setFlat] = useKept("flat", false);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
-  const [window_, setWindow] = useState<"palette" | "keys" | "world" | null>(null);
+  const [window_, setWindow] = useState<"palette" | "keys" | "world" | "assist" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [changes, setChanges] = useState<Flat>({});
@@ -82,7 +83,16 @@ export function App() {
       },
       (error: Error) => setNotice({ text: error.message, bad: true }),
     );
-  }, [mode]); // training.json may have been edited since
+    // training.json may be edited meanwhile, and an assistant may make new worlds.
+    const again = setInterval(() => {
+      if (document.hidden) return;
+      get<{ worlds: Record<string, World> }>("/worlds").then(
+        (found) => setWorlds((before) => (JSON.stringify(before) === JSON.stringify(found.worlds) ? before : found.worlds)),
+        () => {},
+      );
+    }, 3000);
+    return () => clearInterval(again);
+  }, [mode]);
 
   const worldOf = useMemo(() => {
     const names = new Map(Object.entries(worlds).map(([name, { config }]) => [(config.environment as Config | undefined)?.name, name]));
@@ -129,7 +139,8 @@ export function App() {
   const tried = useMemo(() => {
     const prefix = "environment.settings.";
     const changed = Object.entries(draft.changes).filter(([name]) => name.startsWith(prefix));
-    return Object.fromEntries(changed.map(([name, value]) => [name.slice(prefix.length), value]));
+    // Of several values to try, the first is shown.
+    return Object.fromEntries(changed.map(([name, value]) => [name.slice(prefix.length), Array.isArray(value) ? value[0]! : value]));
   }, [draft.changes]);
   const preview = usePreview(building, tried);
   const played = useRef<Record<string, string>>({});
@@ -211,10 +222,13 @@ export function App() {
     setSelected(id);
     setMode("Train");
   };
-  const start = () =>
-    act("Starting the Run", () =>
-      open(post("/runs", { preset: draft.preset, name: draft.name, seed: draft.seed, changes: draft.changes })),
-    );
+  const start = (vary: Record<string, Json[]>, single: Flat, seeds: number) =>
+    Object.keys(vary).length
+      ? act("Starting the experiment", async () => {
+          await post("/experiments", { world: draft.preset, name: draft.name, vary, seeds, changes: single });
+          setMode("Evaluate");
+        })
+      : act("Starting the Run", () => open(post("/runs", { preset: draft.preset, name: draft.name, seed: draft.seed, changes: draft.changes })));
   const create = (name: string, template: string) =>
     act(`Making the world ${name}`, async () => {
       const made = await post<World>("/worlds", { name, template });
@@ -234,6 +248,9 @@ export function App() {
   const compare = (id: string) =>
     setCompared((before) => (before.includes(id) ? before.filter((x) => x !== id) : [...before, id].slice(-2)));
 
+  const tries = useExperiments(mode === "Evaluate", busy).filter(({ world }) => !place || world === place);
+  const measured = run?.evaluations.filter(({ step }) => step === watched).at(-1);
+
   const running = run?.status === "running";
   const resumable = run && ["stopped", "failed", "interrupted"].includes(run.status);
   const frame = useRef<Frame | null>(null);
@@ -248,6 +265,7 @@ export function App() {
   };
   const commands: Command[] = [
     { menu: "World", label: "New world", keys: "W", run: () => setWindow("world") },
+    { menu: "World", label: "Let an AI make it", keys: "A", run: () => setWindow("assist") },
     {
       menu: "World",
       label: "Copy the path of its code",
@@ -341,7 +359,7 @@ export function App() {
         )}
         <Stage
           replay={replay}
-          hint={inside ? "Starting the world" : building ? "Playing the world for the first time" : hint(run, runs && listed, watched)}
+          hint={inside ? "Starting the world" : building ? "Playing the world for the first time" : recorded ? "Loading the episode" : hint(run, runs && listed, watched)}
           onPick={setBody}
           onUse={(x, y) => power && use(power.name, x, y)}
           caption={inside ? `Live, ${session.player}` : building ? playedBy(building, preview) : live ? liveCaption(live, run) : caption(run, watched, picked)}
@@ -352,7 +370,7 @@ export function App() {
         />
         {panels.right &&
           (mode === "Build" ? (
-            <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={() => void start()} onNew={() => setWindow("world")} />
+            <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={(vary, single, seeds) => void start(vary, single, seeds)} onNew={() => setWindow("world")} />
           ) : mode === "Play" ? (
             <aside className="panel right" aria-label="Play">
               <div className="action">
@@ -418,6 +436,15 @@ export function App() {
                 (building ? <World world={preview?.world} preview={preview} /> : <World world={run?.world} weights={run?.config.reward_weights as Config} />)}
               {mode === "Train" && <Curves known={everything} watched={watched} onStep={goTo} />}
               {mode === "Evaluate" && (
+                <Experiments
+                  found={tries}
+                  selected={selected}
+                  onOpen={setSelected}
+                  onStop={(id) => void act("Asking the experiment to stop", () => post(`/runs/${id}/stop`))}
+                  onGoOn={(id) => void act("Going on with the experiment", () => post("/experiments", { id }))}
+                />
+              )}
+              {mode === "Evaluate" && (
                 <Results
                   known={everything}
                   selected={selected}
@@ -428,6 +455,7 @@ export function App() {
                   onReplay={(name) => (setPicked(name), setPlaying(true))}
                 />
               )}
+              {mode === "Evaluate" && measured && <Life evaluation={measured} />}
               {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={setBody} />}
               {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
             </div>
@@ -447,8 +475,9 @@ export function App() {
       </footer>
       {window_ === "palette" && <Palette commands={commands} onClose={() => setWindow(null)} />}
       {window_ === "world" && (
-        <NewWorld templates={templates} busy={busy} trouble={notice?.bad ? notice.text : null} onCreate={(name, template) => void create(name, template)} onClose={() => setWindow(null)} />
+        <NewWorld templates={templates} busy={busy} trouble={notice?.bad ? notice.text : null} onAssist={() => setWindow("assist")} onCreate={(name, template) => void create(name, template)} onClose={() => setWindow(null)} />
       )}
+      {window_ === "assist" && <Assistant onClose={() => setWindow(null)} />}
       {window_ === "keys" && (
         <Dialog label="Keyboard shortcuts" onClose={() => setWindow(null)}>
           <h2>Keyboard shortcuts</h2>
@@ -1091,7 +1120,7 @@ function World({ world, preview, weights }: { world: Detail["world"] | undefined
   );
 }
 
-function NewWorld(props: { templates: Record<string, string>; busy: boolean; trouble: string | null; onCreate: (name: string, template: string) => void; onClose: () => void }) {
+function NewWorld(props: { templates: Record<string, string>; busy: boolean; trouble: string | null; onAssist: () => void; onCreate: (name: string, template: string) => void; onClose: () => void }) {
   const names = Object.keys(props.templates);
   const [form, setForm] = useState({ name: "", template: names[0] ?? "" });
   return (
@@ -1121,6 +1150,9 @@ function NewWorld(props: { templates: Record<string, string>; busy: boolean; tro
           <button className="primary" disabled={props.busy}>
             Make it
           </button>
+          <button type="button" onClick={props.onAssist}>
+            Use an AI assistant
+          </button>
           <button type="button" onClick={props.onClose}>
             Cancel
           </button>
@@ -1137,7 +1169,8 @@ function Build(props: {
   draft: { preset: string; name: string; seed: number; changes: Flat };
   setDraft: (draft: { preset: string; name: string; seed: number; changes: Flat }) => void;
   busy: boolean;
-  onStart: () => void;
+  /** With several values in `vary`, it is an experiment with `seeds` Runs of each. */
+  onStart: (vary: Record<string, Json[]>, single: Flat, seeds: number) => void;
 }) {
   const { worlds, preview, draft, setDraft } = props;
   const world = worlds[draft.preset];
@@ -1155,18 +1188,22 @@ function Build(props: {
     const { "environment.name": _, ...saved } = flatten(world?.config ?? {});
     return { ...weights, ...saved, ...own };
   }, [world, about]);
+  const [seeds, setSeeds] = useState(1);
+  const { vary, single } = split(original, draft.changes);
+  const count = Object.values(vary).reduce((product, values) => product * values.length, 1) * seeds;
+  const many = Object.keys(vary).length > 0;
   return (
     <form
       className="panel right"
       aria-label="New Run"
       onSubmit={(e) => {
         e.preventDefault();
-        props.onStart();
+        props.onStart(vary, single, seeds);
       }}
     >
       <div className="action">
         <button className="primary" disabled={props.busy || !world || !!world.error || refused}>
-          Start Run
+          {many ? `Try all, ${count} Runs` : "Start Run"}
         </button>
         <button type="button" onClick={props.onNew}>
           New world
@@ -1178,10 +1215,17 @@ function Build(props: {
           <span>name</span>
           <input value={draft.name} placeholder={draft.preset} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
         </label>
+        {many ? (
+          <label className="setting changed">
+            <span>seeds for each</span>
+            <input type="number" min={1} max={20} value={seeds} onChange={(e) => setSeeds(Math.min(20, Math.max(1, Math.trunc(e.target.valueAsNumber || 1))))} />
+          </label>
+        ) : (
         <label className="setting">
           <span>seed</span>
           <input type="number" min={0} value={draft.seed} onChange={(e) => setDraft({ ...draft, seed: Math.max(0, Math.trunc(e.target.valueAsNumber || 0)) })} />
         </label>
+        )}
       </section>
       {draft.preset && !world && <p className="note">The folder of {draft.preset} is not here. Its Runs can still be watched.</p>}
       {world?.error && <p className="note">⚠ {world.error}</p>}
@@ -1191,7 +1235,8 @@ function Build(props: {
           {" and it plays again here when you save."}
         </p>
       )}
-      {world && <Settings original={original} limits={limits} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
+      {world && !many && <p className="note">Type several values, such as 0.001, 0.0003, to try them all and see which works best.</p>}
+      {world && <Settings several original={original} limits={limits} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
     </form>
   );
 }

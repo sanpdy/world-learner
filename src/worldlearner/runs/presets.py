@@ -5,6 +5,7 @@ A world folder holds `world.py` with the rules and `training.json` with the sett
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -63,6 +64,21 @@ def config(name: str, within: Path) -> dict[str, Any]:
     if isinstance(place, dict):
         place["name"] = name
     return settings
+
+
+def changed(config: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy with changes such as `{"ppo.rate": 0.001}`. Whether they fit is checked later."""
+    copied: dict[str, Any] = json.loads(json.dumps(config))
+    for path, value in changes.items():
+        *parents, name = path.split(".")
+        place = copied
+        for parent in parents:
+            inner = place.setdefault(parent, {})
+            if not isinstance(inner, dict):
+                raise ValueError(f"{path}: {parent} is a single value, not a group")
+            place = cast("dict[str, Any]", inner)
+        place[name] = value
+    return copied
 
 
 def free_name(name: str) -> str:

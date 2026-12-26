@@ -13,7 +13,7 @@ from typing import IO, Any, cast
 
 import anyio
 
-from .jobs import Refused
+from worldlearner.runs.jobs import Refused
 
 
 class Sessions:

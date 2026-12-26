@@ -37,6 +37,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
+from worldlearner.kit.blocks import newcomers
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld, best_device
 from worldlearner.scene import Kind, Layer, SceneDescription, Tile, Value
 
@@ -693,11 +694,8 @@ class Realm(TickWorld[State]):
         born = plenty & (size > 0) & (size < (houses + 1) * room) & (s.hall > 0)
         pace = 0.005 * size.clamp(max=24) * (1 + 0.25 * (s.rations - 1))
         born = born & (dice.uniform(0, 1, land.kingdoms) < pace)
-        # The first free place goes to the first kingdom with a child, and so on.
-        place = torch.where(~s.alive & s.empty, (~s.alive & s.empty).cumsum(1), 0)
-        order = torch.where(born, born.cumsum(1), -1)
-        match = place[:, :, None] == order[:, None]
-        new, side = match.any(2), match.long().argmax(2) + 1
+        new, side = newcomers(born, ~s.alive & s.empty)
+        side = side + 1
         # Two parents, and everybody who is grown is as likely.
         ours = (s.side[:, None] == land.sides[:, None]) & s.alive[:, None]
         luck = (
