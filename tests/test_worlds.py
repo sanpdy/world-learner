@@ -2,6 +2,8 @@
 
 import json
 import re
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -57,6 +59,33 @@ def test_every_template_is_ready_to_use(template: str, tmp_path: Path) -> None:
     assert report.seen["world endings"]
     with pytest.raises(FileExistsError):
         templates.copy(template, tmp_path / "fresh")
+
+
+@pytest.mark.parametrize("template", templates.TEMPLATES)
+def test_every_template_goes_on_live(template: str, tmp_path: Path) -> None:
+    if template in ("walker", "sumo"):
+        pytest.importorskip("mujoco")
+    templates.copy(template, tmp_path / "fresh")
+    command = [sys.executable, "-m", "worldlearner", "host", "fresh"]
+    host = subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    )
+    assert host.stdin and host.stdout and host.stderr
+    host.stdin.write(b'{"do": "speed", "times": 1000}\n')
+    written = b""
+    while written.count(b"TICK") < 12:
+        part = host.stdout.read(1 << 16)
+        assert part, host.stderr.read().decode()
+        written += part
+    host.stdin.close()
+    host.stdout.close()
+    assert host.wait(20) == 0
+    host.stderr.close()
 
 
 @pytest.mark.parametrize(

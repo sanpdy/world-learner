@@ -57,7 +57,8 @@ def host(
     out, sys.stdout = sys.stdout.buffer, sys.stderr
     env, player, who = _seat(name, within, root, by, settings or {}, seed)
     try:
-        _go_on(env, player, who, seed, out, commands)
+        with torch.no_grad():
+            _go_on(env, player, who, seed, out, commands)
     except BrokenPipeError:
         pass
     except Exception as error:
