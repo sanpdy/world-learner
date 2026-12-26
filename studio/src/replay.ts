@@ -1,7 +1,7 @@
 /** Reads .wlreplay files. The format is described in src/worldlearner/scene/replay.py. */
 
 export type Shape = [form: "box" | "sphere" | "capsule" | "cylinder", size: number[], position: number[]];
-export type Value = [name: string, low: number, high: number];
+export type Value = [name: string, low: number, high: number, options?: string[]];
 
 /** Rows of letters. See `SceneDescription.colors`. */
 export type Picture = string[];
@@ -11,7 +11,7 @@ export interface Layer {
   columns: number;
   rows: number;
   tiles: Tile[];
-  look: "ground" | "things" | "areas";
+  look: "ground" | "things" | "areas" | "effects";
 }
 
 export interface Scene {
@@ -19,7 +19,7 @@ export interface Scene {
   seconds_per_tick: number;
   low: [number, number, number];
   high: [number, number, number];
-  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null; pictures?: Picture[]; side?: string }[];
+  kinds: { name: string; shapes: Shape[]; values: Value[]; color?: string | null; pictures?: Picture[]; side?: string; look?: string; looks?: number }[];
   numbers: Value[];
   seen_from?: "side" | "above";
   /** The kind to keep in sight. */
@@ -55,6 +55,23 @@ export interface Replay {
   events: SceneEvent[];
   /** How many values each entity has in `Frame.values`. */
   width: number;
+  /** For a world that goes on: `frames` are the latest ones, and more are added. */
+  live?: boolean;
+}
+
+/** Something that a person can do to a world that goes on live. */
+export interface Power {
+  name: string;
+  about: string;
+  group: string;
+  /** How far around a place it works at first. Below 0 it needs no place. */
+  brush: number;
+  picture: Picture;
+}
+
+export interface About {
+  player?: { name: string; run: string | null; step: number };
+  powers?: Power[];
 }
 
 const VERSION = 2;
@@ -91,6 +108,48 @@ export async function readReplay(file: ArrayBuffer): Promise<Replay> {
   }
   if (!scene || !frames.length) throw new Error("this replay holds no frames");
   return { scene, frames, events, width };
+}
+
+/** Reads a replay while it is still being written, frame by frame. */
+export async function readLive(stream: ReadableStream<Uint8Array>, onStart: (replay: Replay, about: About) => void, onFrames: () => void) {
+  const reader = stream.getReader();
+  let waiting = new Uint8Array(0);
+  let replay: Replay | undefined;
+  let begun = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (value) {
+      const joined = new Uint8Array(waiting.length + value.length);
+      joined.set(waiting);
+      joined.set(value, waiting.length);
+      waiting = joined;
+    }
+    const text = new TextDecoder();
+    const name = (at: number) => text.decode(waiting.subarray(at, at + 4));
+    if (!begun && waiting.length >= 12 && name(0) !== "FAIL") {
+      waiting = waiting.slice(12);
+      begun = true;
+    }
+    if (done && waiting.length >= 4 && name(0) === "FAIL") throw new Error(text.decode(waiting.subarray(4)));
+    while (begun && waiting.length >= 24 && name(0) !== "FAIL") {
+      const size = new DataView(waiting.buffer, waiting.byteOffset).getUint32(4, true);
+      if (waiting.length < 24 + size) break;
+      const kind = name(0);
+      const body = await unpack(waiting.slice(24, 24 + size).buffer);
+      waiting = waiting.slice(24 + size);
+      if (kind === "HEAD") {
+        const { scene, about } = JSON.parse(text.decode(body)) as { scene: Scene; about: About };
+        replay = { scene, frames: [], events: [], width: Math.max(0, ...scene.kinds.map((k) => k.values.length)), live: true };
+        onStart(replay, about);
+      } else if (kind === "TICK" && replay) {
+        addBlock(body, replay.scene, replay.width, replay.frames, replay.events);
+        if (replay.frames.length > 90) replay.frames.splice(0, 30);
+        if (replay.events.length > 3000) replay.events.splice(0, 1000);
+        onFrames();
+      }
+    }
+    if (done) return;
+  }
 }
 
 function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[], events: SceneEvent[]) {

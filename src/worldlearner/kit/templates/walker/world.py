@@ -24,11 +24,12 @@ for all of them together: `torch.where(condition, a, b)`, not `if`. Random numbe
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Annotated, Literal
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Continuous, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Continuous, Field, GroupSpec, Tensors
 from worldlearner.kit.physics import Physics, as_seen_by, heading_of, up_of
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
@@ -38,7 +39,12 @@ FLAG = 0.6  # how near counts as reached
 FIELD = 6.0  # the flags are at most this far from the middle, in both directions
 
 
-def make(worlds: int, legs: int = 2, strength: float = 1.0, device: str = "auto") -> "Walker":
+def make(
+    worlds: int,
+    legs: Literal[2, 4, 6, 8] = 2,
+    strength: Annotated[float, Between(0.1, 5)] = 1.0,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
+) -> "Walker":
     """Everything after `worlds` appears as a setting in the Studio.
 
     `legs` can be 2, 4, 6 or 8, and `strength` says how strong the motors are.

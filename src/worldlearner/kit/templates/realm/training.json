@@ -2,7 +2,7 @@
   "environment": {
     "worlds": 512
   },
-  "steps": 150000000,
+  "steps": 100000000,
   "checkpoint_every": 25000000,
   "sample_ticks": 1200,
   "ppo": {
@@ -12,8 +12,11 @@
     "rate": 0.0005,
     "normalize": true,
     "activation": "elu",
-    "discount": 0.99,
+    "discount": 0.995,
     "entropy": 0.01,
-    "hidden": [128, 128]
+    "hidden": [
+      128,
+      128
+    ]
   }
 }

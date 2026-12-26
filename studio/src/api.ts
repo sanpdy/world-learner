@@ -75,7 +75,7 @@ export interface Detail {
   status: Status;
   parent: { run: string; step: number } | null;
   config: Config;
-  world: { name: string; max_ticks: number | null; groups: Record<string, Group>; sides?: number; scripted?: string[] } | null;
+  world: { name: string; max_ticks: number | null; groups: Record<string, Group>; sides?: number; scripted?: string[]; limits?: Limits } | null;
   provenance: Config;
   /** Whether the world still has the rules that this Run learned. */
   code: "installed" | "same" | "changed" | "gone";
@@ -90,6 +90,9 @@ export interface Metrics {
   steps: number[];
   series: Record<string, (number | null)[]>;
 }
+
+/** What the settings of a world can be. */
+export type Limits = Record<string, { low?: number; high?: number; options?: Json[] }>;
 
 export interface World {
   /** Only worlds in a folder have one. The others came with WorldLearner. */
@@ -113,6 +116,7 @@ export interface Preview {
   endings?: number;
   /** The settings of the world before any changes that are only being tried. */
   defaults?: Config;
+  limits?: Limits;
   world?: NonNullable<Detail["world"]>;
   player?: { run: string | null; name: string; step: number; misfit: string };
   earned?: Record<string, Record<string, number>>;
@@ -141,4 +145,6 @@ async function ask(path: string, more: RequestInit = {}): Promise<Response> {
 export const get = async <T>(path: string): Promise<T> => (await ask(path)).json();
 export const post = async <T>(path: string, body: Json = {}): Promise<T> =>
   (await ask(path, { method: "POST", body: JSON.stringify(body) })).json();
+/** What the server goes on writing until `signal` says to stop. */
+export const stream = async (path: string, signal: AbortSignal) => (await ask(path, { signal })).body!;
 export const bytes = async (path: string): Promise<ArrayBuffer> => (await ask(path)).arrayBuffer();

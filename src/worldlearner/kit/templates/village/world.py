@@ -28,12 +28,12 @@ Random numbers come from `dice`, never from `torch.rand`, so that everything can
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Annotated, Literal, cast
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Discrete, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -54,7 +54,12 @@ MOVES = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
 REST, WORK, OFFER, RAISE = range(4)
 
 
-def make(worlds: int, places: int = 8, growth: float = 1.0, device: str = "auto") -> "Village":
+def make(
+    worlds: int,
+    places: Annotated[int, Between(1, 200)] = 8,
+    growth: Annotated[float, Between(0, 10)] = 1.0,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
+) -> "Village":
     """Everything after `worlds` appears as a setting in the Studio.
 
     There are `places` for farmers and as many for woodcutters. `growth` is how fast plants regrow.

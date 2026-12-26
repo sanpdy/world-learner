@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from worldlearner.core import EMPTY, EnvSpec, GroupSpec, Outcome, Ready, Step, Tensors
+from worldlearner.core import EMPTY, EnvSpec, GroupSpec, Outcome, Power, Ready, Step, Tensors
 from worldlearner.scene import NOBODY, SceneDescription, SceneEvent, SceneFrame, SceneSource
 
 
@@ -74,7 +74,7 @@ class Dice:
         self._draws += 1
         place = torch.arange(math.prod(size), device=self._key.device)
         mixed = _mix(_mix(self._key + self._draws)[:, None] + place)
-        return (mixed & (2**63 - 1)).view(-1, *size)
+        return (mixed & (2**63 - 1)).view(len(self._key), *size)
 
 
 def _mix(value: Tensor) -> Tensor:
@@ -96,7 +96,17 @@ def best_device(wanted: str, worlds: int) -> str:
     return "cuda" if worlds >= 512 and torch.cuda.is_available() else "cpu"
 
 
+class Spot(NamedTuple):
+    """Where a power is used."""
+
+    world: int
+    x: float
+    y: float
+    size: float
+
+
 _TAKEN = {
+    *("_powers", "_waiting"),
     *("_scripted", "_limit", "_scene", "_ticks", "_episode", "_seeds"),
     *("_state", "_shapes", "_who", "_count"),
 }
@@ -119,8 +129,12 @@ class TickWorld[S](ABC):
         device: str = "cpu",
         repeatable: bool = True,
         scripted: Mapping[str, Callable[[S, Dice], Mapping[str, Tensors]]] | None = None,
+        powers: Mapping[Power, Callable[[S, Spot, Dice], None]] | None = None,
     ) -> None:
-        """`scripted` names players with fixed rules, the weakest first. Each is a function of the
+        """`powers` are what a person can do while they watch the world live: each changes the state
+        at a place, between two ticks.
+
+        `scripted` names players with fixed rules, the weakest first. Each is a function of the
         state and of dice, and returns an action for every agent. The learner can play against
         them, and be measured by them.
         """
@@ -128,6 +142,8 @@ class TickWorld[S](ABC):
         module = type(self).__module__.split(".")
         name = module[-2] if len(module) > 1 else module[0]  # the folder of the world
         self._scripted = dict(scripted or {})
+        self._powers = {power.name: (power, act) for power, act in (powers or {}).items()}
+        self._waiting: list[tuple[str, Spot]] = []
         self.spec = EnvSpec(
             name, dict(groups), max_ticks, 2 * repeatable, scripted=tuple(self._scripted)
         )
@@ -185,6 +201,10 @@ class TickWorld[S](ABC):
         """The scene's `numbers`, such as the score."""
         return ()
 
+    def tell(self, s: S, world: int) -> Sequence[tuple[str, str]]:
+        """What was worth telling in the last tick: what sort of news it is, and a sentence."""
+        return ()
+
     def layers(self, s: S, world: int) -> Sequence[Tensor]:
         """For scenes with layers: which tile each square is, `[rows, columns]` for each layer."""
         return ()
@@ -196,6 +216,19 @@ class TickWorld[S](ABC):
 
     def close(self) -> None:  # noqa: B027
         """Nothing to clean up, unless a world adds something."""
+
+    @property
+    def powers(self) -> Sequence[Power]:
+        return [power for power, _ in self._powers.values()]
+
+    def wield(self, name: str, world: int, x: float, y: float, size: float) -> None:
+        if name not in self._powers:
+            known = ", ".join(self._powers) or "none"
+            raise LookupError(f"{self.spec.name} has no power {name}, only {known}")
+        self._waiting.append((name, Spot(world, x, y, size)))
+
+    def endless(self) -> None:
+        self._limit = 2**62
 
     def play_as(self, name: str) -> Mapping[str, Tensors]:
         # Other numbers than those that the world itself draws in this tick.
@@ -222,6 +255,9 @@ class TickWorld[S](ABC):
         self._ticks = self._ticks + 1
         dice = Dice(self._seeds, self._episode, self._ticks)
         happened = self.tick(self._state, actions, dice)
+        for name, spot in self._waiting:
+            self._powers[name][1](self._state, spot, dice)
+        self._waiting.clear()
         self._check_state("tick()", self._state)
         over = self._expect(happened.over, "tick(): over", (self.num_worlds,), torch.bool)
         before, here = self._who, self._present("tick()")
@@ -404,6 +440,7 @@ class TickWorld[S](ABC):
                     for k in now
                 },
                 self.layers(self._state, world),
+                self.tell(self._state, world) if happened else (),
             )
 
 
@@ -451,6 +488,7 @@ class _Scene:
         here: Mapping[str, Sequence[int]],
         known: Mapping[str, Sequence[int]],
         layers: Sequence[Tensor] = (),
+        told: Sequence[tuple[str, str]] = (),
     ) -> None:
         """`here` holds the agents in their slots, and `known` also those who died in this tick."""
         if unknown := {b.kind for b in bodies} - set(self._kinds):
@@ -469,7 +507,7 @@ class _Scene:
                     f"draw(): {body.kind} has {len(body.values)} values, its Kind has {expected}"
                 )
             values[row, : len(body.values)] = body.values
-        events: list[SceneEvent] = []
+        events = [SceneEvent(tick, name, text=text) for name, text in told]
         for group, named in happened.items():
             for name, mask in named.items():
                 for slot in cast("list[int]", mask[world].nonzero()[:, 0].tolist()):

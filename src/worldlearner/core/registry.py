@@ -12,12 +12,23 @@ import traceback
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Literal, NamedTuple, cast, get_args, get_origin
 
 from .config import BadConfig
 from .dense import DenseEnv
 
 type MakeDense = Callable[..., DenseEnv]
+
+
+class Between(NamedTuple):
+    """The limits of a setting, as in `kingdoms: Annotated[int, Between(1, 6)] = 4`.
+
+    They appear in the Studio, and nothing beyond them can be started.
+    """
+
+    low: float
+    high: float
+
 
 CODE = "world.py"
 WORLD_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -55,6 +66,19 @@ def make(
     return find(name, within)(worlds, **settings)
 
 
+def limits(make: MakeDense) -> dict[str, dict[str, Any]]:
+    """What the settings of a world can be: `low` and `high` for those with `Between`, and
+    `options` for those with `Literal`."""
+    found: dict[str, dict[str, Any]] = {}
+    for name, one in list(inspect.signature(make).parameters.items())[1:]:
+        if get_origin(one.annotation) is Literal:
+            found[name] = {"options": list(get_args(one.annotation))}
+        for more in getattr(one.annotation, "__metadata__", ()):
+            if isinstance(more, Between):
+                found[name] = more._asdict()
+    return found
+
+
 def complete(make: MakeDense, given: Mapping[str, Any]) -> dict[str, Any]:
     """Add the defaults of `make` to the settings, and refuse those that do not fit."""
     known = list(inspect.signature(make).parameters.values())[1:]  # the first is how many worlds
@@ -74,6 +98,13 @@ def complete(make: MakeDense, given: Mapping[str, Any]) -> dict[str, Any]:
         fits = type(value) is kind or (kind is float and type(value) is int)
         if one.default is not None and not fits:
             raise BadConfig(f"{one.name} must be {kind.__name__}, not {value!r}")
+    for name, limit in limits(make).items():
+        value = settings[name]
+        if "options" in limit and value not in limit["options"]:
+            options = ", ".join(str(option) for option in limit["options"])
+            raise BadConfig(f"{name} can be {options}, but not {value}")
+        if "low" in limit and not limit["low"] <= value <= limit["high"]:
+            raise BadConfig(f"{name} can be {limit['low']} to {limit['high']}, but not {value}")
     return settings
 
 

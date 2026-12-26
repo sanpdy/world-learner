@@ -71,6 +71,23 @@ export class Viewport {
   /** Called when the end is reached and `loop` is off. */
   onEnd: () => void = () => {};
 
+  /** Called when somebody clicks on a body, or on a place where none is. */
+  onPick: (entity: number | null, x: number, y: number) => void = () => {};
+  /** Called where a brush is used, also while it is pulled along. */
+  onUse: (x: number, y: number) => void = () => {};
+
+  /** How large the brush is, or null for the hand, which moves the map and picks. */
+  private brush: number | null = null;
+  private pointer: { x: number; y: number } | null = null;
+  private used: { x: number; y: number; time: number } | null = null;
+  private selected: number | null = null;
+  private readonly circle = new T.Mesh(new T.RingGeometry(0.93, 1, 64), new T.MeshBasicMaterial({ color: "#fff4d6", transparent: true, opacity: 0.8, depthTest: false }));
+  private readonly corners = new T.LineSegments(brackets(), new T.LineBasicMaterial({ color: "#ffd873", depthTest: false }));
+  /** For a world that goes on: ticks per second, and between one frame and the next. */
+  private pace = 0;
+  private gap = 1;
+  private came = 0;
+
   private readonly renderer: T.WebGLRenderer;
   private readonly stage = new T.Scene();
   private readonly camera = new T.PerspectiveCamera(32, 1, 0.01, 2000);
@@ -85,6 +102,8 @@ export class Viewport {
   /** How many bodies of a kind can be drawn at most. */
   private room = -1;
   private flat = false;
+  /** The frame that is shown. */
+  private now: Frame | null = null;
   private marks: { time: number; at: T.Vector3 }[] = [];
   private readonly rings = Array.from({ length: 6 }, () => {
     const material = new T.MeshBasicMaterial({ color: "#f0c56a", transparent: true, depthTest: false });
@@ -111,27 +130,134 @@ export class Viewport {
     this.stage.add(new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6), this.light, this.light.target);
     this.floor = new T.Mesh(new T.PlaneGeometry(1, 1), new T.MeshLambertMaterial({ map: tiles() }));
     this.floor.receiveShadow = true;
-    this.stage.add(this.floor, ...this.rings);
+    this.circle.visible = this.corners.visible = false;
+    this.circle.renderOrder = this.corners.renderOrder = 9;
+    this.stage.add(this.floor, ...this.rings, this.circle, this.corners);
+    this.listen();
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener("change", () => this.wake());
     this.watcher = new ResizeObserver(() => this.resize());
     this.watcher.observe(canvas.parentElement!);
   }
 
+  /** Take a brush of this size, or none. */
+  hold(brush: number | null) {
+    this.brush = brush;
+    this.canvas.style.cursor = brush === null ? "" : "crosshair";
+    this.controls.mouseButtons.LEFT = brush !== null ? undefined : this.map ? T.MOUSE.PAN : T.MOUSE.ROTATE;
+    this.controls.mouseButtons.RIGHT = T.MOUSE.PAN;
+    this.controls.touches.ONE = brush !== null ? undefined : this.map ? T.TOUCH.PAN : T.TOUCH.ROTATE;
+    this.wake();
+  }
+
+  /** Mark a body and stay with it. */
+  select(entity: number | null) {
+    this.selected = entity;
+    this.wake();
+  }
+
+  /** More frames have been added to the replay, which goes on live. */
+  arrived() {
+    const { frames } = this.replay ?? {};
+    if (!frames?.length) return;
+    const now = performance.now() / 1000;
+    const [last, before] = [frames.at(-1)!, frames.at(-2)];
+    if (before && this.came) {
+      const seconds = Math.max(0.004, now - this.came);
+      this.gap += 0.2 * (last.tick - before.tick - this.gap);
+      this.pace += 0.2 * ((last.tick - before.tick) / Math.min(1, seconds) - this.pace);
+    } else this.time = Infinity;
+    this.came = now;
+    if (last.entity.length > this.room) {
+      const { replay, time } = this;
+      this.room = -1;
+      this.replay = replay;
+      this.show(replay);
+      this.time = time;
+    }
+    this.wake();
+  }
+
+  private listen() {
+    const at = (e: PointerEvent) => {
+      const box = this.canvas.getBoundingClientRect();
+      const ray = new T.Raycaster();
+      ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), this.camera);
+      const { scene } = this.replay!;
+      const side = scene.dimensions === 2 && scene.seen_from !== "above";
+      const plane = side ? new T.Plane(new T.Vector3(0, 1, 0), 0) : new T.Plane(new T.Vector3(0, 0, 1), -scene.low[2]);
+      const hit = ray.ray.intersectPlane(plane, new T.Vector3());
+      return hit && { x: hit.x, y: side ? hit.z : hit.y };
+    };
+    let down: { x: number; y: number } | null = null;
+    const use = () => {
+      const [to, last, now] = [this.pointer, this.used, performance.now()];
+      if (!to || this.brush === null) return;
+      const far = last ? Math.hypot(to.x - last.x, to.y - last.y) : Infinity;
+      if (last && (now - last.time < 70 || far < Math.max(0.8, this.brush * 0.5))) return;
+      this.used = { ...to, time: now };
+      this.onUse(to.x, to.y);
+    };
+    this.canvas.addEventListener("pointermove", (e) => {
+      if (!this.replay) return;
+      this.pointer = at(e);
+      if (e.buttons & 1 && down) use();
+      if (this.brush !== null) this.wake();
+    });
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !this.replay) return;
+      down = { x: e.clientX, y: e.clientY };
+      this.pointer = at(e);
+      this.used = null;
+      use();
+    });
+    this.canvas.addEventListener("pointerleave", () => {
+      this.pointer = null;
+      this.wake();
+    });
+    // Letting go without having moved is a click.
+    this.canvas.addEventListener("pointerup", (e) => {
+      const still = down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4;
+      down = null;
+      if (!still || this.brush !== null || !this.replay) return;
+      const place = at(e);
+      if (place) this.onPick(this.nearest(place.x, place.y), place.x, place.y);
+    });
+  }
+
+  /** The body closest to a place, among those that have something to say. */
+  private nearest(x: number, y: number): number | null {
+    const { replay, now } = this;
+    if (!replay || !now) return null;
+    const flat = replay.scene.dimensions === 2 && replay.scene.seen_from !== "above";
+    let [found, best] = [null as number | null, this.map ? 1.3 : this.size * 0.07];
+    now.entity.forEach((entity, i) => {
+      const kind = replay.scene.kinds[now.kind[i]!]!;
+      if (!kind.values.length) return;
+      const up = this.map ? 0.4 : 0;
+      const far = Math.hypot(now.position[i * 3]! - x, now.position[i * 3 + (flat ? 2 : 1)]! + up - y);
+      if (far < best) [found, best] = [entity, far];
+    });
+    return found;
+  }
+
   get duration(): number {
     const frames = this.replay?.frames;
-    if (!frames) return 0;
+    if (!frames?.length) return 0;
     return (frames.at(-1)!.tick - frames[0]!.tick) * this.replay!.scene.seconds_per_tick;
   }
 
   /** Show another replay. The camera stays where it is if the scene is the same kind of place. */
   show(replay: Replay | null) {
     const same = JSON.stringify(replay?.scene) === JSON.stringify(this.replay?.scene);
-    const room = Math.max(0, ...(replay?.frames.map((frame) => frame.entity.length) ?? []));
+    const most = Math.max(0, ...(replay?.frames.map((frame) => frame.entity.length) ?? []));
+    const room = replay?.live ? Math.max(1000, 2 * most) : most;
     this.replay = replay;
+    this.now = null;
     this.time = 0;
+    [this.pace, this.gap, this.came] = [0, 1, 0];
     if (replay && same && room <= this.room) {
-      this.marks = marksOf(replay); // the bodies can stay
+      this.marks = replay.live ? [] : marksOf(replay); // the bodies can stay
       this.wake();
       return;
     }
@@ -148,7 +274,7 @@ export class Viewport {
       this.map.dispose();
       this.map = null;
     }
-    this.marks = replay ? marksOf(replay) : [];
+    this.marks = replay && !replay.live ? marksOf(replay) : [];
     if (replay) {
       const flying = !replay.scene.layers?.length;
       if (!flying) {
@@ -160,8 +286,7 @@ export class Viewport {
       this.stage.background = new T.Color(replay.scene.layers?.[0]?.tiles[0]?.[1] || "#1c191a");
       this.controls.enableRotate = flying;
       this.controls.zoomToCursor = !flying;
-      this.controls.mouseButtons.LEFT = flying ? T.MOUSE.ROTATE : T.MOUSE.PAN;
-      this.controls.touches.ONE = flying ? T.TOUCH.ROTATE : T.TOUCH.PAN;
+      this.hold(this.brush);
       replay.scene.kinds.forEach((kind, index) => {
         if (this.map && kind.pictures?.length) return;
         const shades = Object.values(COLORS);
@@ -248,6 +373,11 @@ export class Viewport {
     this.wake();
   }
 
+  /** The tick at which `time` is 0. The first frames of a world that goes on are gone after a while. */
+  private get origin(): number {
+    return this.replay!.live ? 0 : this.replay!.frames[0]!.tick;
+  }
+
   /** Jump to a tick and draw it. */
   seek(tick: number) {
     if (!this.replay) return;
@@ -289,7 +419,14 @@ export class Viewport {
   private draw = (now: number) => {
     this.request = 0;
     const began = performance.now();
-    if (this.playing && this.replay && this.last) {
+    if (this.replay?.live) {
+      const { frames, scene } = this.replay;
+      const seconds = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
+      const end = frames.length ? (frames.at(-1)!.tick - this.origin) * scene.seconds_per_tick : 0;
+      // Stay about one frame behind the newest one, and glide from each to the next.
+      const behind = (end - this.time) / Math.max(1e-6, this.gap * scene.seconds_per_tick);
+      this.time = behind > 4 || behind < 0 ? end - this.gap * scene.seconds_per_tick * (behind < 0 ? 0 : 1) : Math.min(end, this.time + seconds * this.pace * scene.seconds_per_tick * Math.min(1.6, Math.max(0.6, behind)));
+    } else if (this.playing && this.replay && this.last) {
       // After a pause, such as a hidden tab, go on from here instead of jumping ahead.
       this.time += Math.min(0.1, (now - this.last) / 1000) * this.speed;
       if (this.time > this.duration + (this.loop ? REST * this.speed : 0)) {
@@ -301,12 +438,12 @@ export class Viewport {
       }
     }
     const passed = this.playing && this.last ? (now - this.last) / 1000 : Infinity;
-    this.last = this.playing ? now : 0;
+    this.last = this.playing || this.replay?.live ? now : 0;
     const shown = this.place();
     if (shown) this.moveAlong(shown, passed * this.speed);
     this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began);
-    if (this.playing && this.replay && this.request === 0) this.wake();
+    if ((this.playing || (this.replay?.live && this.map)) && this.replay && this.request === 0) this.wake();
   };
 
   /** Keep the followed agent in the middle, smoothly while playing and at once after a jump. */
@@ -332,7 +469,8 @@ export class Viewport {
   private place(): Frame | null {
     if (!this.replay) return null;
     const { frames, scene } = this.replay;
-    const tick = frames[0]!.tick + Math.max(0, this.time) / scene.seconds_per_tick;
+    if (!frames.length) return null;
+    const tick = this.origin + Math.max(0, this.time) / scene.seconds_per_tick;
     let low = 0;
     let high = frames.length - 1;
     while (low < high) {
@@ -345,7 +483,9 @@ export class Viewport {
     const part = b === a ? 0 : (tick - a.tick) / (b.tick - a.tick);
     const later = sameOrder(a, b) ? null : new Map(Array.from(b.entity, (id, i) => [id, i]));
     const used = this.parts.map(() => 0);
-    this.map?.begin(a.cells, Math.max(0, this.time));
+    this.now = a;
+    this.corners.visible = false;
+    this.map?.begin(a.cells, scene.layers && this.replay.live ? performance.now() / 1000 : Math.max(0, this.time));
     const { width } = this.replay;
     for (let i = 0; i < a.entity.length; i++) {
       const j = later ? (later.get(a.entity[i]!) ?? -1) : i;
@@ -355,13 +495,22 @@ export class Viewport {
         P.lerp(P2, part);
         Q.slerp(Q2, part);
       }
+      if (a.entity[i] === this.selected) {
+        this.corners.visible = true;
+        this.corners.position.copy(P).setZ(this.map ? 3 : P.z);
+        if (this.map) this.corners.position.y += 0.35;
+        this.corners.scale.setScalar(this.map ? 0.75 : this.size * 0.05);
+        if (!this.map) this.corners.quaternion.copy(this.camera.quaternion);
+        else this.corners.quaternion.identity();
+      }
       const looks = scene.kinds[a.kind[i]!]!;
       if (this.map && looks.pictures?.length) {
         const [x, y] = [b.position[j * 3]! - a.position[i * 3]!, b.position[j * 3 + 1]! - a.position[i * 3 + 1]!];
         const side = looks.side ? a.values[i * width + looks.values.findIndex(([name]) => name === looks.side)]! : 0;
         const walks = j >= 0 && Math.abs(x) + Math.abs(y) > 1e-3;
         // Everybody starts with another foot.
-        this.map.add(a.kind[i]!, P.x, P.y, side, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
+        const look = looks.look ? a.values[i * width + looks.values.findIndex(([name]) => name === looks.look)]! : 0;
+        this.map.add(a.kind[i]!, P.x, P.y, P.z, side, look, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
         continue;
       }
       M.compose(P, Q, ONE);
@@ -374,6 +523,13 @@ export class Viewport {
       mesh.instanceMatrix.needsUpdate = true;
     });
     this.map?.end();
+    this.circle.visible = this.brush !== null && this.brush >= 0 && !!this.pointer;
+    if (this.circle.visible) {
+      const side = scene.dimensions === 2 && scene.seen_from !== "above";
+      const { x, y } = this.pointer!;
+      this.circle.position.set(x, side ? 0 : y, side ? y : scene.low[2] + (this.map ? 3 : 0.02));
+      this.circle.scale.setScalar(Math.max(0.5, this.brush! + 0.5));
+    }
     const recent = this.map ? [] : this.marks.filter(({ time }) => this.time >= time && this.time < time + MARK);
     this.rings.forEach((ring, k) => {
       const mark = recent[k];
@@ -387,6 +543,12 @@ export class Viewport {
     });
     return a;
   }
+}
+
+/** Four corners around something that was picked. */
+function brackets(): T.BufferGeometry {
+  const points = [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [x, y, 0, x * 0.5, y, 0, x, y, 0, x, y * 0.5, 0]));
+  return new T.BufferGeometry().setAttribute("position", new T.Float32BufferAttribute(points, 3));
 }
 
 /** Where and when something happened to an entity, at the middle of its first shape. */

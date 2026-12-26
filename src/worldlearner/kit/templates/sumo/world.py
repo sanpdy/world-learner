@@ -25,11 +25,12 @@ row for each of the two robots. `other(x)` swaps them. Write rules for all match
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Annotated, Literal
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Continuous, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Continuous, Field, GroupSpec, Tensors
 from worldlearner.kit.physics import Physics, as_seen_by, heading_of, up_of
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import SceneDescription, Value
@@ -41,7 +42,11 @@ TEAMS = "red", "blue"
 
 
 def make(
-    worlds: int, ring: float = 1.2, strength: float = 1.0, seconds: int = 15, device: str = "auto"
+    worlds: int,
+    ring: Annotated[float, Between(0.5, 10)] = 1.2,
+    strength: Annotated[float, Between(0.1, 5)] = 1.0,
+    seconds: Annotated[int, Between(1, 600)] = 15,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
 ) -> "Sumo":
     """Everything after `worlds` appears as a setting in the Studio.
 

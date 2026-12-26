@@ -17,7 +17,8 @@ Start from the template that is most like your idea:
     minichess   players who take turns, and moves that are not always legal
     crates      a puzzle on a board, with thousands of levels
     village     many agents who work, trade, are born and die
-    realm       a map of squares in pixels, with hundreds of people, kingdoms and war
+    realm       a map of squares in pixels, with kingdoms, rulers, nature, and powers to
+                change it while you watch
 
 Change one thing at a time and run wl check after each. Its message names the function to fix.
 
@@ -25,7 +26,9 @@ Change one thing at a time and run wl check after each. Its message names the fu
 THE PARTS OF world.py
 
 make(worlds, ...)  Returns the world. Every other argument needs a default, and becomes a setting in
-                   the Studio and for --set environment.settings.NAME=VALUE.
+                   the Studio and for --set environment.settings.NAME=VALUE. Say what it can be, and
+                   nothing else can be started: Annotated[int, Between(1, 12)], or a menu with
+                   Literal["low", "high"].
 State              A dataclass of tensors with everything that changes. Nothing else may change.
 start(dice)        A State for the beginning of an episode.
 tick(s, act, dice) The rules, once per tick. Give the fields of s new values and return Happened.
@@ -40,6 +43,21 @@ acting(s)          Whose turn it is, if they do not all act at once.
 numbers(s, world)  Numbers for the screen, such as a score.
 layers(s, world)   For maps of squares: which tile each square is. See realm, which also has pictures
                    made of letters, one for each pixel.
+tell(s, world)     What just happened, in words, for the chronicle.
+
+
+PLAYING ALONG
+
+In Play, "Play live" lets a world go on for as long as you like, with trained agents or the players
+that come with it. Pause it, change its speed, and click on somebody to see their values. A Value with
+options, such as names, is shown in words.
+
+Give a world powers, and you can change it while it runs:
+
+    def flood(s, spot, dice): ...        spot is where: world, x, y and size
+    super().__init__(..., powers={Power("flood", "Water everywhere", "Sky", brush=3): flood})
+
+realm has 23 of them, in powers.py.
 
 
 THREE RULES

@@ -3,8 +3,9 @@ import { firstWorld, get, post, type Config, type Detail, type Entry, type Previ
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
 import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
-import type { Frame, Replay } from "./replay";
-import { flatten, Settings, type Flat } from "./settings";
+import { About, Chronicle, PACES, Sides, Tools, useSession, type Session } from "./play";
+import type { Frame, Power, Replay } from "./replay";
+import { flatten, Settings, wrong, type Flat } from "./settings";
 import { Viewport } from "./viewport";
 
 const MODES = ["Build", "Train", "Evaluate", "Play"] as const;
@@ -138,7 +139,45 @@ export function App() {
   // While a Run learns, one of its worlds is shown, unless somebody picked something else.
   const following = !building && run?.status === "running" && step === null && !picked;
   const { live, next } = useLive(following ? run.id : null);
-  const replay = live?.replay ?? kept;
+  const { session, begin, end, tell } = useSession(
+    () => view.current?.arrived(),
+    (text) => setNotice({ text, bad: true }),
+  );
+  /** Whether what is shown goes on live and can be changed. */
+  const inside = mode === "Play" && !!session;
+  const replay = inside ? session.replay : (live?.replay ?? kept);
+  const [pace, setPace] = useState(1);
+  const [power, setPower] = useState<Power | null>(null);
+  const [size, setSize] = useState(2);
+  const [body, setBody] = useState<number | null>(null);
+  const [liveSettings, setLiveSettings] = useState<Flat>({});
+  const hold = (next: Power | null) => {
+    setPower(next);
+    if (next) setSize(next.brush);
+  };
+  useEffect(() => view.current?.hold(inside && power ? size : null), [inside, power, size]);
+  useEffect(() => view.current?.select(body), [body]);
+  useEffect(() => setBody(null), [replay]);
+  useEffect(() => {
+    end();
+    setLiveSettings({});
+  }, [current, selected, end]);
+  // Nobody wants to miss what happens while they look at something else.
+  useEffect(() => tell({ do: inside && playing ? "go" : "pause" }), [inside, playing, tell]);
+  useEffect(() => tell({ do: "speed", times: pace }), [pace, tell]);
+  useEffect(() => {
+    const put = (e: KeyboardEvent) => e.key === "Escape" && setPower(null);
+    addEventListener("keydown", put);
+    return () => removeEventListener("keydown", put);
+  }, []);
+  const use = (name: string, x: number, y: number) => tell({ do: "power", name, x, y, size });
+  const playLive = (as: "learned" | "scripted") =>
+    act("Starting the world", async () => {
+      const learned = as === "learned" && run && watched !== null;
+      setPlaying(true);
+      const settings = Object.fromEntries(Object.entries(liveSettings).map(([name, value]) => [name.replace("environment.settings.", ""), value]));
+      await begin({ world: current, seed: Math.floor(Math.random() * 1e6), settings, ...(learned ? { run: run.id, step: watched } : {}) });
+    });
 
   /** Go to the Checkpoint nearest to a step. */
   const goTo = (target: number) => {
@@ -199,6 +238,11 @@ export function App() {
   const resumable = run && ["stopped", "failed", "interrupted"].includes(run.status);
   const frame = useRef<Frame | null>(null);
   const jump = (by: number) => {
+    if (inside) {
+      setPlaying(false);
+      if (by > 0) tell({ do: "tick" });
+      return;
+    }
     setPlaying(false);
     if (frame.current) view.current?.seek(frame.current.tick + by);
   };
@@ -234,6 +278,8 @@ export function App() {
     { menu: "View", label: "Follow the agent", keys: "L", checked: follow, apart: true, run: () => setFollow(!follow) },
     { menu: "View", label: "Flat drawing", keys: "D", checked: flat, run: () => setFlat(!flat) },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
+    { menu: "Playback", label: "Play this world live", keys: "P", enabled: !session && !busy && !!current && !(selected && !run) && (!!run?.checkpoints.length || !!worlds[current]?.folder), run: () => (setMode("Play"), void playLive(run?.checkpoints.length ? "learned" : "scripted")) },
+    { menu: "Playback", label: "End the live world", enabled: !!session, run: end },
     { menu: "Playback", label: playing ? "Pause" : "Play", keys: "Space", run: () => setPlaying(!playing) },
     { menu: "Playback", label: "Restart", keys: "R", run: () => frame.current && view.current?.seek(replay!.frames[0]!.tick) },
     { menu: "Playback", label: "Step back", keys: ",", run: () => jump(-1) },
@@ -295,9 +341,11 @@ export function App() {
         )}
         <Stage
           replay={replay}
-          hint={building ? "Playing the world for the first time" : hint(run, runs && listed, watched)}
-          caption={building ? playedBy(building, preview) : live ? liveCaption(live, run) : caption(run, watched, picked)}
-          onNext={live ? next : undefined}
+          hint={inside ? "Starting the world" : building ? "Playing the world for the first time" : hint(run, runs && listed, watched)}
+          onPick={setBody}
+          onUse={(x, y) => power && use(power.name, x, y)}
+          caption={inside ? `Live, ${session.player}` : building ? playedBy(building, preview) : live ? liveCaption(live, run) : caption(run, watched, picked)}
+          onNext={live && !inside ? next : undefined}
           loop={loop && !live}
           speed={live ? live.pace * speed : speed}
           {...{ playing, follow, flat, setPlaying, view, frame }}
@@ -305,6 +353,35 @@ export function App() {
         {panels.right &&
           (mode === "Build" ? (
             <Build {...{ worlds, preview, draft, setDraft, busy }} onStart={() => void start()} onNew={() => setWindow("world")} />
+          ) : mode === "Play" ? (
+            <aside className="panel right" aria-label="Play">
+              <div className="action">
+                {session ? (
+                  <button className="primary" onClick={end}>
+                    End this world
+                  </button>
+                ) : (
+                  <button className="primary" disabled={busy || !current || (!!selected && !run) || (!run?.checkpoints.length && !worlds[current]?.folder)} onClick={() => void playLive(run?.checkpoints.length ? "learned" : "scripted")}>
+                    Play live
+                  </button>
+                )}
+                {!session && worlds[current]?.folder && !!run?.checkpoints.length && (
+                  <button disabled={busy} title="With the players that come with the world, or at random" onClick={() => void playLive("scripted")}>
+                    Without learning
+                  </button>
+                )}
+              </div>
+              {body !== null && replay && <LiveAbout {...{ replay, frame, body }} onClose={() => setBody(null)} />}
+              {!session && (
+                <>
+                  <p className="note">
+                    The world goes on for as long as you like, with {watched !== null && run ? `the agents of ${run.name} at step ${whole(watched)}` : "the players that come with it"}. You can change it while it runs.
+                  </p>
+                  <Settings original={Object.fromEntries(Object.entries(config).filter(([name]) => name.startsWith("environment.settings.")))} changes={liveSettings} onChange={setLiveSettings} limits={run?.world?.limits} />
+                </>
+              )}
+              {session && body === null && <p className="note">Click on somebody to see who they are.</p>}
+            </aside>
           ) : (
             <Inspector
               tick={replay?.scene.seconds_per_tick}
@@ -323,15 +400,15 @@ export function App() {
           ))}
         <section className="bottom">
           <Timeline
-            run={building ? undefined : run}
-            watched={building ? null : watched}
-            none={building ? "The world as it is now" : "No Checkpoint"}
+            run={building || inside ? undefined : run}
+            watched={building || inside ? null : watched}
+            none={inside ? "Live" : building ? "The world as it is now" : "No Checkpoint"}
             following={step === null && !picked}
             live={live?.step ?? null}
             playing={playing}
-            speed={speed}
+            speed={inside ? pace : speed}
             onPlay={() => setPlaying(!playing)}
-            onSpeed={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)}
+            onSpeed={() => inside ? setPace(PACES[(PACES.indexOf(pace) + 1) % PACES.length]!) : setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)}
             onStep={goTo}
             onFollow={() => (setStep(null), setPicked(null))}
           />
@@ -351,7 +428,8 @@ export function App() {
                   onReplay={(name) => (setPicked(name), setPlaying(true))}
                 />
               )}
-              {mode === "Play" && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
+              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={setBody} />}
+              {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
             </div>
           )}
         </section>
@@ -516,9 +594,13 @@ function Stage(props: {
   /** What to do at the end, instead of stopping there. */
   onNext?: () => void;
   setPlaying: (playing: boolean) => void;
+  onPick: (entity: number | null) => void;
+  onUse: (x: number, y: number) => void;
   view: React.RefObject<Viewport | null>;
   frame: React.RefObject<Frame | null>;
 }) {
+  const doing = useRef(props);
+  doing.current = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const hud = useRef<HTMLSpanElement>(null);
   const bars = useRef<HTMLDivElement>(null);
@@ -536,6 +618,8 @@ function Stage(props: {
     let written = 0;
     view.current = viewport;
     viewport.onEnd = () => (onNext.current ? onNext.current() : setPlaying(false));
+    viewport.onPick = (entity) => doing.current.onPick(entity);
+    viewport.onUse = (x, y) => doing.current.onUse(x, y);
     viewport.onDraw = (shown, cost) => {
       frame.current = shown;
       if (seek.current && shown) seek.current.value = String(shown.tick);
@@ -546,7 +630,7 @@ function Stage(props: {
       const scene = now.current?.scene;
       if (hud.current)
         hud.current.textContent =
-          shown && scene ? `${scene.numbers.map(([name], i) => `${name.replaceAll("_", " ")} ${+shown.numbers[i]!.toFixed(2)}, `).join("")}tick ${shown.tick} of ${now.current!.frames.at(-1)!.tick}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
+          shown && scene ? `${(scene.numbers.length > 6 ? [] : scene.numbers).map(([name], i) => `${name.replaceAll("_", " ")} ${+shown.numbers[i]!.toFixed(2)}, `).join("")}tick ${shown.tick}${now.current!.live ? "" : ` of ${now.current!.frames.at(-1)!.tick}`}, ${(shown.tick * scene.seconds_per_tick).toFixed(1)} s` : "";
       const place = document.getElementById("cost");
       if (place) place.textContent = `drawn in ${cost.toFixed(1)} ms`;
     };
@@ -574,18 +658,18 @@ function Stage(props: {
         <div className="hud">
           <span>{props.caption}</span>
           <span ref={hud} />
-          <input
+          {!replay.live && <input
             ref={seek}
             type="range"
             aria-label="Position in the episode"
-            min={replay.frames[0]!.tick}
-            max={replay.frames.at(-1)!.tick}
+            min={replay.frames[0]?.tick}
+            max={replay.frames.at(-1)?.tick}
             defaultValue={0}
             onInput={(e) => {
               setPlaying(false);
               view.current?.seek(Number(e.currentTarget.value));
             }}
-          />
+          />}
         </div>
       ) : (
         <p className="hint">{props.hint}</p>
@@ -597,7 +681,7 @@ function Stage(props: {
 /** The energy of up to four agents, on top of the picture. The Play panel has the same as text. */
 function drawBars(place: HTMLElement, replay: Replay | null, shown: Frame | null) {
   const rows: { name: string; value: string; low: number; high: number; now: number }[][] = [];
-  if (replay && shown)
+  if (replay && shown && shown.kind.length <= 24)
     shown.kind.forEach((kind, i) => {
       const values = replay.scene.kinds[kind]?.values ?? [];
       if (values.length) rows.push(values.map(([value, low, high], v) => ({ name: replay.scene.kinds[kind]!.name, value, low, high, now: shown.values[i * replay.width + v] ?? 0 })));
@@ -842,12 +926,10 @@ function Watching(props: {
   onSeek: (tick: number) => void;
 }) {
   const { run, replay, frame } = props;
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick(frame.current?.tick ?? 0), 125);
-    return () => clearInterval(timer);
-  }, [frame]);
-  const shown = frame.current;
+  const shown = useShown(frame);
+  // Where news is told in words, the rest would only hide it.
+  const words = replay?.events.some(({ text }) => text);
+  const events = (replay?.events ?? []).filter(({ text }) => !words || text).slice(0, 500);
   return (
     <div className="columns">
       <div>
@@ -864,6 +946,7 @@ function Watching(props: {
         <h2>Values</h2>
         {replay &&
           shown &&
+          shown.kind.length <= 12 &&
           [...shown.kind].flatMap((kind, i) =>
             (replay.scene.kinds[kind]?.values ?? []).map(([name, low, high], v) => {
               const value = shown.values[i * replay.width + v] ?? 0;
@@ -882,15 +965,62 @@ function Watching(props: {
       </div>
       <div>
         <h2>Events</h2>
-        {replay?.events.map((event, i) => (
+        {events.map((event, i) => (
           <button key={i} className="row" onClick={() => props.onSeek(event.tick)}>
             <span>
-              {event.name} {event.text}
+              {event.text || event.name}
             </span>
             <small>{event.tick}</small>
           </button>
         ))}
+        {replay && !!shown && shown.kind.length > 12 && <Sides {...{ replay }} frame={shown} selected={null} onSelect={() => {}} />}
         {replay && !replay.events.length && <p className="note">This world reports no events.</p>}
+      </div>
+    </div>
+  );
+}
+
+/** The frame that is shown, eight times a second. */
+function useShown(frame: React.RefObject<Frame | null>): Frame | null {
+  const [, turn] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => turn((n) => n + 1), 125);
+    return () => clearInterval(timer);
+  }, []);
+  return frame.current;
+}
+
+function LiveAbout({ replay, frame, body, onClose }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number; onClose: () => void }) {
+  return <About replay={replay} frame={useShown(frame)} entity={body} onClose={onClose} />;
+}
+
+/** The lower panel while a world goes on live. */
+function LivePanel(props: {
+  session: Session;
+  frame: React.RefObject<Frame | null>;
+  power: Power | null;
+  size: number;
+  body: number | null;
+  onHold: (power: Power | null) => void;
+  onSize: (size: number) => void;
+  onUse: (power: Power) => void;
+  onSelect: (entity: number) => void;
+}) {
+  const shown = useShown(props.frame);
+  const replay = props.session.replay!;
+  return (
+    <div className="columns live">
+      <div>
+        <h2>Powers</h2>
+        <Tools session={props.session} frame={shown} held={props.power?.name ?? null} size={props.size} onHold={props.onHold} onSize={props.onSize} onUse={props.onUse} />
+      </div>
+      <div>
+        <h2>Who is there</h2>
+        <Sides replay={replay} frame={shown} selected={props.body} onSelect={props.onSelect} />
+      </div>
+      <div>
+        <h2>What happened</h2>
+        <Chronicle replay={replay} />
       </div>
     </div>
   );
@@ -1011,6 +1141,8 @@ function Build(props: {
 }) {
   const { worlds, preview, draft, setDraft } = props;
   const world = worlds[draft.preset];
+  const limits = preview?.limits;
+  const refused = Object.entries(draft.changes).some(([name, value]) => wrong(name, value, limits));
   // While its code has a mistake, a world cannot say what its settings and rewards are.
   const known = useRef<Record<string, Preview>>({});
   if (preview?.defaults && preview.world) known.current[draft.preset] = preview;
@@ -1033,7 +1165,7 @@ function Build(props: {
       }}
     >
       <div className="action">
-        <button className="primary" disabled={props.busy || !world || !!world.error}>
+        <button className="primary" disabled={props.busy || !world || !!world.error || refused}>
           Start Run
         </button>
         <button type="button" onClick={props.onNew}>
@@ -1059,7 +1191,7 @@ function Build(props: {
           {" and it plays again here when you save."}
         </p>
       )}
-      {world && <Settings original={original} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
+      {world && <Settings original={original} limits={limits} changes={draft.changes} onChange={(changes) => setDraft({ ...draft, changes })} />}
     </form>
   );
 }
@@ -1180,9 +1312,19 @@ function Inspector(props: {
             <span>{value}</span>
           </div>
         ))}
-        {error && <pre>{error}</pre>}
+        {error && (
+          <div className="problems" role="alert">
+            <p>
+              <b>⚠ It stopped:</b> {error.trim().split("\n").at(-1)!.replace(/^[\w.]+(Error|Exception|Config): /, "")}
+            </p>
+            <details>
+              <summary>Where in the code</summary>
+              <pre>{error}</pre>
+            </details>
+          </div>
+        )}
       </section>
-      {props.mode !== "Evaluate" && <Settings original={props.config} changes={props.changes} onChange={props.setChanges} />}
+      {props.mode !== "Evaluate" && <Settings original={props.config} limits={run.world?.limits} changes={props.changes} onChange={props.setChanges} />}
     </aside>
   );
 }

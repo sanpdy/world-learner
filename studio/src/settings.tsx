@@ -1,6 +1,6 @@
 /** Settings of a Run as rows that can be edited. The names are those of the configuration file. */
 
-import type { Config, Json } from "./api";
+import type { Config, Json, Limits } from "./api";
 
 export type Flat = Record<string, Json>;
 
@@ -34,9 +34,19 @@ interface Props {
   original: Flat;
   changes: Flat;
   onChange: (changes: Flat) => void;
+  /** What the settings of the world can be. */
+  limits?: Limits;
 }
 
-export function Settings({ original, changes, onChange }: Props) {
+/** What is wrong with a value, or "". The server would refuse it too, but later. */
+export function wrong(name: string, value: Json, limits: Limits = {}): string {
+  const limit = limits[name.replace("environment.settings.", "")];
+  if (!name.startsWith("environment.settings.") || limit?.low === undefined) return "";
+  const good = typeof value === "number" && value >= limit.low && value <= limit.high!;
+  return good ? "" : `${limit.low} to ${limit.high}`;
+}
+
+export function Settings({ original, changes, onChange, limits = {} }: Props) {
   const groups = new Map<string, string[]>();
   for (const name of Object.keys(original)) {
     const group = name.includes(".") ? name.slice(0, name.indexOf(".")) : "run";
@@ -62,17 +72,24 @@ export function Settings({ original, changes, onChange }: Props) {
           onChange(JSON.stringify(value) === JSON.stringify(original[name]) ? others : { ...others, [name]: value });
         };
         const value = changed ? changes[name]! : original[name]!;
+        const limit = name.startsWith("environment.settings.") ? limits[name.replace("environment.settings.", "")] : undefined;
+        const choices = limit?.options ?? CHOICES[name];
+        const trouble = wrong(name, value, limits);
+        const title = name.replace(/^\w+\.(settings\.)?/, "").replaceAll("_", " ");
         return (
-          <label key={name} className={changed ? "setting changed" : "setting"} title={name}>
-            <span>{name.replace(/^\w+\.(settings\.)?/, "").replaceAll("_", " ")}</span>
+          <label key={name} className={changed ? "setting changed" : "setting"} title={limit?.low === undefined ? name : `${name}, from ${limit.low} to ${limit.high}`}>
+            <span>
+              {title}
+              {trouble && <em role="alert"> {trouble}</em>}
+            </span>
             {typeof original[name] === "boolean" ? (
               <input type="checkbox" checked={value === true} onChange={(e) => set(String(e.target.checked))} />
-            ) : CHOICES[name] ? (
+            ) : choices ? (
               <select value={show(value)} onChange={(e) => set(e.target.value)}>
-                {CHOICES[name].map((choice) => <option key={choice}>{choice}</option>)}
+                {choices.map((choice) => <option key={show(choice)}>{show(choice)}</option>)}
               </select>
             ) : (
-              <input value={show(value)} placeholder="automatic" spellCheck={false} onChange={(e) => set(e.target.value)} />
+              <input aria-label={title} value={show(value)} placeholder="automatic" spellCheck={false} aria-invalid={!!trouble} onChange={(e) => set(e.target.value)} />
             )}
           </label>
         );

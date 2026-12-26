@@ -46,19 +46,28 @@ class BadReplay(Exception):
 
 
 class Recording:
-    """Writes one episode. It can be read once it is closed."""
+    """Writes one episode. It can be read once it is closed, or as it comes if it is sent."""
 
     def __init__(
-        self, path: Path, description: SceneDescription, about: Mapping[str, Any] | None = None
+        self,
+        to: Path | IO[bytes],
+        description: SceneDescription,
+        about: Mapping[str, Any] | None = None,
+        *,
+        together: int = FRAMES_PER_BLOCK,
     ) -> None:
-        """`about` is any JSON object, such as which policy was playing."""
+        """`about` is any JSON object, such as which policy was playing.
+
+        `together` frames wait for each other. Fewer arrive sooner, but take more space.
+        """
+        self._together = together
         self.description = description
         self._waiting: list[SceneFrame] = []
         self._last_tick: int | None = None
         head = json.dumps(
             {"scene": description.to_json(), "about": dict(about or {})}, allow_nan=False
         )
-        self._file: IO[bytes] = path.open("wb")
+        self._file: IO[bytes] = to.open("wb") if isinstance(to, Path) else to
         self._file.write(MAGIC + struct.pack("<I", 2 if description.layers else 1))
         self._block(b"HEAD", head.encode(), 0, 0)
 
@@ -69,7 +78,7 @@ class Recording:
             raise ValueError(f"tick {frame.tick} comes after tick {self._last_tick}")
         self._last_tick = frame.tick
         self._waiting.append(frame)
-        if len(self._waiting) == FRAMES_PER_BLOCK or frame.final:
+        if len(self._waiting) >= self._together or frame.final:
             self._write()
 
     def _write(self) -> None:
@@ -97,6 +106,8 @@ class Recording:
     def _block(self, kind: bytes, body: bytes, tick: int, frames: int) -> None:
         packed = zlib.compress(body)
         self._file.write(_BLOCK.pack(kind, len(packed), zlib.crc32(packed), tick, frames) + packed)
+        if self._together < FRAMES_PER_BLOCK:
+            self._file.flush()
 
     def close(self) -> None:
         if not self._file.closed:

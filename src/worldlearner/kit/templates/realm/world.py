@@ -1,27 +1,27 @@
 """An island where kingdoms rise and fall. Seen from above, like an old map that is alive.
 
-This file holds the rules, and pictures.py how everything looks. Both are yours to change:
+What to find where, and all of it is yours to change:
 
-    make       the settings that can be changed without touching the code
-    Realm      what people see, can do and are rewarded for, and what there is to draw
-    State      everything that changes
-    start      how an island and its first villages come about
-    tick       the rules, 4 times a second
-    legal      what each person can do at the moment
-    see        what a person knows
-    settler    people with fixed rules, to compare with
-    layers     the map: ground, what stands on it, and who owns it
-    draw       where everybody is
+    world.py      this file: what people see, do and are paid for, and the settings in `make`
+    politics.py   rulers: war, peace and alliance, discoveries, loyalty, revolts, conquest
+    nature.py     plants, animals, weather, fire and disease
+    powers.py     what you can do to the island yourself while you watch it live
+    maps.py       how an island is made
+    pictures.py   how everything looks
+    words.py      names, and how the news is told
+    state.py      everything that changes, and the arithmetic that the rules share
 
-People gather berries, wood and stone and bring them home, to the stock of their kingdom. They eat
-from it. With wood and stone they build houses, and every house claims the land around it and makes
-room for more people. With wood they plow fields, which feed far more people than bushes. What
-nobody looks after goes back to nature. Whoever fights beside the people of another kingdom hurts
-them, and on their buildings tears them down. A kingdom whose hall falls belongs to the winner, with
-its land and its people.
+People gather food, wood and stone and bring them home to the stock of their kingdom, from which
+they also eat. They build houses, which claim the land around them, and plow fields. Each is born
+strong, clever, hardy, swift or fierce, as their parents were, and gets better at what they do:
+farming, craft, fighting and knowledge. What is studied leads to new techniques for all.
 
-Nobody tells people what to do. All of them share one policy, and each chooses for itself from what
-it knows: where to go, and what to do there.
+Each kingdom has a ruler, who decides what counts most, how much is eaten, what is studied, and who
+is a friend or an enemy. Fierce rulers are rewarded for conquering, and the others for a kingdom
+that grows in peace. People who are unhappy with it may break away.
+
+Nobody tells them how. All people share one policy and all rulers another, and each chooses for
+itself from what it knows. Both learn at the same time.
 
 Many islands run at once. Every tensor starts with the dimension `worlds`, and then has the squares
 of the map, the places for people or the kingdoms. Write rules for all of them together:
@@ -30,661 +30,860 @@ so that everything can be repeated.
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import cast
+from typing import Annotated, Literal, NamedTuple, cast
 
 import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from worldlearner.core import Discrete, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld, best_device
 from worldlearner.scene import Kind, Layer, SceneDescription, Tile, Value
 
-from . import pictures
-
-SECOND = 4  # ticks
-COLUMNS, ROWS = 96, 60  # squares
-SQUARES = COLUMNS * ROWS
-FAR = 48.0  # squares: nobody knows of anything beyond
-
-GROUND = (  # name, color and height
-    ("deep sea", "#274d7a", -2),
-    ("sea", "#356a9c", -1),
-    ("beach", "#dcc489", 0),
-    ("grass", "#7fa650", 1),
-    ("meadow", "#93b558", 1),
-    ("forest", "#5f8c48", 1),
-    ("steppe", "#c2ac62", 1),
-    ("tundra", "#dfe5e6", 1),
-    ("hills", "#8b8a72", 2),
-    ("mountain", "#77727c", 3),
-    ("peak", "#ecebf0", 4),
+from . import maps, nature, pictures, politics, words
+from .maps import (
+    BARE,
+    BEACH,
+    BUSH,
+    FOREST,
+    GRASS,
+    GREEN,
+    GROUND,
+    HALL,
+    HOUSE,
+    MEADOW,
+    NOTHING,
+    ORE,
+    PATH,
+    PLOWED,
+    RIPE,
+    ROCK,
+    RUIN,
+    SCHOOL,
+    SEA,
+    STUMP,
+    TOWER,
+    TREE,
 )
-(DEEP, SEA, BEACH, GRASS, MEADOW, FOREST, STEPPE, TUNDRA, HILLS, MOUNTAIN, PEAK) = range(11)
+from .nature import TENDED
+from .powers import powers
+from .state import (
+    AGING,
+    ALLIANCE,
+    BLAST,
+    CLEVER,
+    CLOUD,
+    CRAFT,
+    FAR,
+    FARMING,
+    FIERCE,
+    FIGHTING,
+    FOOD,
+    GROWN,
+    HARDY,
+    HUNGER,
+    IRON,
+    KNOWLEDGE,
+    LIGHTNING,
+    MASONRY,
+    MEDICINE,
+    METEOR,
+    PEACE,
+    REACH,
+    ROOM,
+    SAILING,
+    SECOND,
+    SHARED,
+    STONE,
+    STRONG,
+    SWIFT,
+    THINGS,
+    TILLAGE,
+    TOOLS,
+    WAR,
+    WARS,
+    WOOD,
+    YEAR,
+    Land,
+    State,
+    building,
+    sites,
+    soil,
+    survey,
+)
 
-(NOTHING, TREE, STUMP, BUSH, BARE, ROCK, PLOWED, GREEN, RIPE, HOUSE, HALL, RUIN) = range(12)
-FOOD, WOOD, STONE = range(3)
-LOAD = 3.0  # how much a person carries
-MEAL = 1.0  # food from the stock
-HUNGER = 1 / 90  # per tick
+HUNGRY = 1 / 90  # per tick
 STORE = 12.0  # how much of each good the hall and every house can keep
-TENDED = 1.5  # fields that a person can look after
-HOUSE_COSTS = (0.0, 9.0, 3.0)  # food, wood, stone
+LOAD = 3.0  # how much a person carries
+COSTS = {HOUSE: (0.0, 9.0, 3.0), SCHOOL: (0.0, 10.0, 8.0), TOWER: (0.0, 6.0, 12.0)}
 FIELD_COSTS = 1.0  # wood
-ROOM = 5  # people for each house, and for the hall
-REACH = 4  # squares: how far around a house the land is claimed
+TRODDEN = 12.0  # so many steps lately make a path
 HIT = 0.12  # health per tick, shared by all who are hit
-SIEGE = 0.02  # of a hall per tick and person
+SIEGE = 0.012  # of a hall per tick and person
 
 # What people can do. The first ones say where to go, one square per tick.
-PLACES = ("home", "woods", "berries", "rocks", "harvest", "site", "enemy")
-WORK = ("gather", "build", "plow", "fight")
-OPTIONS = ("rest", *PLACES, "wander", *WORK)
-REST, HOME, WOODS, BERRIES, ROCKS, HARVEST, SITE, ENEMY, WANDER, GATHER, BUILD, PLOW, FIGHT = range(
-    len(OPTIONS)
+PLACES = ("home", "woods", "berries", "rocks", "game", "harvest", "site", "enemy")
+OPTIONS = ("rest", *PLACES, "wander", "gather", "build", "plow", "fight", "study")
+(REST, HOME, WOODS, BERRIES, ROCKS, GAME, HARVEST, SITE, ENEMY) = range(9)
+(WANDER, GATHER, BUILD, PLOW, FIGHT, STUDY) = range(9, 15)
+GOODS = ("nothing", "food", "wood", "stone")
+
+PEOPLE_PAID = (
+    "brought",
+    "built",
+    "plowed",
+    "learned",
+    "children",
+    "marched",
+    "fought",
+    "won",
+    "lost",
+    "died",
 )
+RULERS_PAID = ("grew", "power", "land", "discovered", "raided", "won", "lost", "fell")
 
 
 def make(
     worlds: int,
-    kingdoms: int = 4,
-    people: int = 240,
-    minutes: float = 5.0,
-    growth: float = 1.0,
+    kingdoms: Annotated[int, Between(1, 12)] = 4,
+    people: Annotated[int, Between(24, 2000)] = 240,
+    animals: Annotated[int, Between(0, 200)] = 28,
+    columns: Annotated[int, Between(32, 320)] = 96,
+    rows: Annotated[int, Between(32, 320)] = 60,
+    minutes: Annotated[float, Between(0.1, 120)] = 5.0,
+    growth: Annotated[float, Between(0, 10)] = 1.0,
     war: bool = True,
-    device: str = "auto",
+    disasters: bool = True,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
 ) -> "Realm":
     """Everything after `worlds` appears as a setting in the Studio.
 
-    At most `people` live on the island at once. `growth` is how fast plants regrow.
+    At most `people` live on the island at once. It starts with some `kingdoms`, and there can be
+    twice as many. `growth` is how fast plants regrow.
     """
-    return Realm(worlds, kingdoms, people, minutes, growth, war, device)
+    laws = (True, True, war, disasters)
+    size = (rows, columns)
+    return Realm(worlds, kingdoms, people, animals, size, minutes, growth, laws, device)
 
 
-@dataclass
-class State:
-    ground: Tensor
-    thing: Tensor
-    owner: Tensor
-    """For each square, the kingdom counted from 1, or 0 for nobody."""
-    near: Tensor
-    """`[worlds, maps, rows, columns]`: how many steps it is to the next place of each sort."""
+class Known(NamedTuple):
+    """What follows from the state, and is needed more than once."""
 
-    alive: Tensor
-    empty: Tensor
-    """Whether nobody was in this place in the last tick either."""
-    at: Tensor
-    """The square where a person is."""
-    side: Tensor
-    fed: Tensor
-    health: Tensor
-    load: Tensor
-    """What a person carries, counted from 1, or 0 for nothing."""
-    age: Tensor
-    lifespan: Tensor
-
-    stock: Tensor
-    """`[worlds, kingdoms, 3]`: food, wood and stone."""
-    hall: Tensor
-    """How much is left of each hall, from 1 to 0, or below 0 for a kingdom that is gone."""
+    far: Tensor
+    """`[worlds, people, places]`"""
+    can: Tensor
+    around: Tensor
+    """`[worlds, people, 3]`: how many friends, enemies and wolves are beside each."""
+    realm: Tensor
+    """`[worlds, kingdoms, 13]`"""
 
 
 class Realm(TickWorld[State]):
+    known: Known
+
     def __init__(
         self,
         worlds: int,
         kingdoms: int,
         people: int,
+        animals: int,
+        shape: tuple[int, int],
         minutes: float,
         growth: float,
-        war: bool,
+        laws: tuple[bool, bool, bool, bool],
         device: str,
     ) -> None:
-        if not 1 <= kingdoms <= len(pictures.KINGDOMS):
-            raise ValueError(f"there can be 1 to {len(pictures.KINGDOMS)} kingdoms")
-        self.kingdoms, self.people, self.growth, self.war = kingdoms, people, growth, war
+        most = min(max(4, 2 * kingdoms), len(pictures.KINGDOMS))
+        if people < 12 * kingdoms:
+            raise ValueError(f"{kingdoms} kingdoms need places for {12 * kingdoms} people")
+        self.begin, self.animals, self.growth, self.laws = kingdoms, animals, growth, laws
         person = GroupSpec(
             slots=people,
             observation={
-                "self": Field((6,), meaning="food, health, what I carry (3), whether I am at home"),
+                "self": Field(
+                    (10,),
+                    meaning="food, health, what I carry (3), whether I am at home, age, whether I "
+                    "am grown, sickness, loyalty",
+                ),
+                "gifts": Field((5,), low=0, high=1, meaning="strong, clever, hardy, swift, fierce"),
+                "skills": Field((4,), low=0, high=1, meaning="farming, craft, fighting, knowledge"),
                 "near": Field((len(PLACES),), low=0, high=1, meaning="how close each place is"),
                 "realm": Field(
-                    (9,),
+                    (13,),
                     meaning="food, wood and stone for each of us, how full our houses are, how "
-                    "many we are, fields for each of us, our strongest rival's size, the state of "
-                    "our hall, and what a house still lacks",
+                    "many we are, fields for each of us, the largest enemy's size, the state of "
+                    "our hall, what the next building lacks, loyalty, insight, schools, towers",
                 ),
-                "around": Field((2,), low=0, high=1, meaning="friends and enemies beside me"),
+                "techniques": Field((6,), low=0, high=1, meaning=", ".join(words.TECHNIQUES)),
+                "wanted": Field((4,), low=0, high=1, meaning=", ".join(words.FOCUS)),
+                "around": Field((3,), low=0, high=1, meaning="friends, enemies and wolves near me"),
                 "legal": Field((len(OPTIONS),), low=0, high=1, meaning="what I can do here"),
             },
             action={"do": Discrete(OPTIONS)},
-            reward_terms=("brought", "built", "plowed", "children", "fought", "lost", "died"),
+            reward_terms=PEOPLE_PAID,
         )
+        ruler = GroupSpec(
+            slots=most,
+            observation={
+                "realm": Field((13,), meaning="as people see it"),
+                "techniques": Field((6,), low=0, high=1, meaning=", ".join(words.TECHNIQUES)),
+                "possible": Field((6,), low=0, high=1, meaning="what can be studied next"),
+                "now": Field((7,), low=0, high=1, meaning="what I want (4) and the rations (3)"),
+                "gifts": Field((5,), low=0, high=1, meaning="strong, clever, hardy, swift, fierce"),
+                "others": Field(
+                    (politics.RIVALS, 9),
+                    meaning="the nearest kingdoms: whether there is one, how close, its size and "
+                    "strength next to mine, peace, alliance or war, for how long, the same folk",
+                ),
+            },
+            action={
+                **{name: Discrete(words.STANCES) for name in ("nearest", "second", "third")},
+                "focus": Discrete(words.FOCUS),
+                "rations": Discrete(words.RATIONS),
+                "study": Discrete(words.TECHNIQUES),
+            },
+            reward_terms=RULERS_PAID,
+        )
+        # These worlds are large, so a GPU pays off for a few of them.
+        chosen = best_device(device, 16 * worlds)
+        self.land = Land(worlds, shape, people, most, torch.device(chosen))
         super().__init__(
             worlds,
-            {"person": person},
-            _scene(kingdoms),
+            {"person": person, "ruler": ruler},
+            _scene(shape, most),
             max_ticks=round(minutes * 60 * SECOND),
-            # These worlds are large, so a GPU pays off for a few of them.
-            device=best_device(device, 16 * worlds),
+            device=chosen,
             scripted={"settler": self.settler},
+            powers=powers(self.land),
         )
-        self.world = torch.arange(self.num_worlds, device=self.device)
-        self.costs = torch.tensor(HOUSE_COSTS, device=self.device)
-        # What is left of a thing after it was gathered.
-        after = {TREE: STUMP, BUSH: BARE, ROCK: ROCK, RIPE: PLOWED}
-        self.after = torch.tensor([after.get(thing, 0) for thing in range(12)], device=self.device)
-        self.enough = torch.tensor([2.0, 1.0, 0.4], device=self.device)
-        self.numbers_of_kingdoms = torch.arange(1, kingdoms + 1, device=self.device)
+        # What is left of a thing after it was gathered, and what it gives.
+        after = {TREE: STUMP, BUSH: BARE, ROCK: ROCK, ORE: ORE, RIPE: PLOWED}
+        gives = {TREE: WOOD + 1, BUSH: FOOD + 1, RIPE: FOOD + 1, ROCK: STONE + 1, ORE: STONE + 1}
+        here = self.land.device
+        self.after = torch.tensor([after.get(i, 0) for i in range(THINGS)], device=here)
+        self.gives = torch.tensor([gives.get(i, 0) for i in range(THINGS)], device=here)
+        costs = [COSTS.get(i, (0.0, 0.0, 0.0)) for i in range(THINGS)]
+        self.costs = torch.tensor(costs, device=here)
+        self.enough = torch.tensor([2.0, 1.0, 0.4], device=here)
 
     # How it begins
 
     def start(self, dice: Dice) -> State:
-        height, wet, warm = self._weather(dice)
-        ground = _ground(height, wet, warm)
-        shape = (self.num_worlds, SQUARES)
-        luck = dice.uniform(0, 1, SQUARES)
-        woods = _smooth(dice, 10, 16).flatten(1)
-        soil = (ground >= GRASS) & (ground <= HILLS)
-        thing = torch.zeros(shape, dtype=torch.int64, device=self.device)
-        dense = torch.where(ground == FOREST, 0.5, 0.05) + 0.25 * (woods > 0.6)
-        dense = torch.where(ground == TUNDRA, 0.12, torch.where(ground == STEPPE, 0.03, dense))
-        thing = torch.where(soil & (luck < dense), TREE, thing)
-        thing = torch.where(((ground == GRASS) | (ground == MEADOW)) & (luck > 0.95), BUSH, thing)
-        thing = torch.where((ground == HILLS) & (luck > 0.7), ROCK, thing)
-        thing = torch.where(soil & (luck > 0.55) & (luck < 0.562), ROCK, thing)
+        land, w, here = self.land, self.num_worlds, self.device
+        k, n, p = land.kingdoms, land.squares, land.people
+        ground = maps.island(dice, land.shape, here)
+        thing = maps.plants(dice, ground, land.shape)
 
         # The first halls, where there is much good land around and no other hall.
         good = ((ground == GRASS) | (ground == MEADOW) | (ground == FOREST)).float()
-        value = F.avg_pool2d(self._map(good)[:, None], 11, 1, 5).flatten(1)
-        value = value + 0.35 * dice.uniform(0, 1, SQUARES) - 9 * (good == 0)
-        hall = torch.zeros_like(thing, dtype=torch.bool)
-        homes: list[Tensor] = []
-        spread = torch.arange(SQUARES, device=self.device)
-        for _ in range(self.kingdoms):
-            home = value.argmax(1)
-            homes.append(home)
-            hall[self.world, home] = True
-            far = _steps(home[:, None], spread[None])
-            value = value - 4 * (1 - far / 26).clamp(min=0)
-        home = torch.stack(homes, 1)  # [worlds, kingdoms]
-        owner = torch.zeros_like(thing)
-        for number in range(self.kingdoms):
-            close = _steps(home[:, number, None], spread[None]) <= REACH + 1
-            owner = torch.where(close & (owner == 0) & (ground >= BEACH), number + 1, owner)
-        close = _steps(home[:, :, None], spread[None, None]).amin(1) <= 1
-        thing = torch.where(hall, HALL, torch.where(close, NOTHING, thing))
+        value = F.avg_pool2d(land.map(good)[:, None], 11, 1, 5).flatten(1)
+        value = value + 0.35 * dice.uniform(0, 1, n) - 9 * (good == 0)
+        seat = torch.zeros(w, k, dtype=torch.int64, device=here)
+        for number in range(self.begin):
+            seat[:, number] = value.argmax(1)
+            apart = (n / self.begin) ** 0.5 * 0.7
+            value = value - 4 * (1 - land.around(seat[:, number]) / apart).clamp(min=0)
+        far = land.around(seat[:, : self.begin])  # [worlds, kingdoms, squares]
+        close = (far <= REACH + 1).long()
+        owner = torch.where(close.any(1) & (ground >= BEACH), close.argmax(1) + 1, 0)
+        thing = torch.where((far <= 1).any(1), NOTHING, thing)
+        thing = torch.where((far == 0).any(1), HALL, thing)
 
         # Islands begin at different moments of their history, so all of it is there to learn.
-        places = torch.arange(self.people, device=self.device)
-        side = (places % self.kingdoms).expand(self.num_worlds, -1)
-        most = self.people // self.kingdoms // 2
-        first = 6 + (dice.uniform(0, 1, self.kingdoms) ** 2 * (most - 6)).long()
-        alive = places // self.kingdoms < first.gather(1, side)
-        begun = first[..., None] / 6
-        stock = begun * torch.tensor([10.0, 14.0, 5.0], device=self.device)
-        fresh = torch.zeros(self.num_worlds, self.people, device=self.device)
-        lifespan = dice.uniform(150, 300, self.people) * SECOND
+        side = (land.slots % self.begin).expand(w, -1)
+        most = max(8, p // self.begin // 2)
+        first = 6 + (dice.uniform(0, 1, self.begin) ** 2 * (most - 6)).long()
+        alive = land.slots // self.begin < first.gather(1, side)
+        folk = (dice.whole(4, 1) + side) % 4
+        gifts = dice.uniform(0.1, 0.8, p, 5) + 0.2 * F.one_hot(_GIFT.to(here)[folk], 5)
+        lifespan = (dice.uniform(38, 75, p) * (0.8 + 0.4 * gifts[..., HARDY]) * YEAR).long()
+        age = (dice.uniform(0.2, 0.7, p) * lifespan).long()
+        fresh, none = torch.zeros(w, p, device=here), torch.zeros(w, k, device=here)
+        there = torch.arange(k, device=here) < self.begin
+        size = F.pad(first, (0, k - self.begin)).float()
+        ripe = (size / 60).clamp(max=1)[..., None]
+        begun = size[..., None] / 6 * torch.tensor([10.0, 14.0, 5.0], device=here)
+        knows = dice.uniform(0, 1, k, 6) < 0.6 * ripe
+        for later, earlier in politics.NEEDS.items():
+            knows[..., later] &= knows[..., earlier]
+        luck = dice.uniform(0, 1, self.animals)
+        wild = (soil(ground) & (owner == 0)).float() + 1e-3
+        beast_at = _draw(wild, dice.uniform(0, 1, self.animals))
         s = State(
+            clock=torch.zeros(w, dtype=torch.int64, device=here),
+            law=torch.tensor(self.laws, device=here).expand(w, -1).clone(),
             ground=ground,
             thing=thing,
             owner=owner,
-            near=torch.full(
-                (self.num_worlds, 3 + 4 * self.kingdoms, ROWS, COLUMNS), FAR, device=self.device
-            ),
+            fire=torch.zeros_like(thing),
+            worn=torch.zeros(w, n, device=here),
+            near=torch.full((w, SHARED + 4 * k, *land.shape), FAR, dtype=torch.uint8, device=here),
             alive=alive,
             empty=~alive,
-            at=home.gather(1, side),
+            at=seat.gather(1, side),
             side=side + 1,
-            fed=dice.uniform(0.5, 1, self.people),
+            fed=dice.uniform(0.5, 1, p),
             health=fresh + 1,
             load=fresh.long(),
-            age=(dice.uniform(0, 0.6, self.people) * lifespan).long(),
-            lifespan=lifespan.long(),
-            stock=stock,
-            hall=torch.ones(self.num_worlds, self.kingdoms, device=self.device),
+            amount=fresh,
+            age=age,
+            lifespan=lifespan,
+            gifts=gifts,
+            skills=dice.uniform(0, 0.8, p, 4) * (age / lifespan)[..., None],
+            folk=folk,
+            name=dice.whole(len(words.NAMES), p),
+            loyalty=dice.uniform(0.5, 0.9, p),
+            sick=fresh.long(),
+            doing=fresh.long(),
+            hall=torch.where(there, 1.0, -1.0).expand(w, -1).clone(),
+            vacant=(~there).expand(w, -1).clone(),
+            seat=seat,
+            title=(dice.whole(len(words.TITLES), 1) + 7 * torch.arange(k, device=here))
+            % len(words.TITLES),
+            king=torch.zeros_like(seat),
+            stock=begun * there[:, None],
+            knows=knows & there[:, None],
+            insight=none,
+            studies=none.long(),
+            focus=none.long(),
+            rations=none.long() + 1,
+            wish=torch.zeros(w, k, k, dtype=torch.int64, device=here),
+            relation=torch.zeros(w, k, k, dtype=torch.int64, device=here),
+            since=torch.zeros(w, k, k, dtype=torch.int64, device=here),
+            news=torch.zeros(w, len(words.NEWS), k, dtype=torch.int64, device=here),
+            beast=torch.where(luck < 0.7, 0.8, -1.0),
+            beast_at=beast_at,
+            beast_born=torch.zeros_like(beast_at),
+            sky=torch.zeros(w, 6, dtype=torch.int64, device=here),
+            sky_at=torch.zeros(w, 6, dtype=torch.int64, device=here),
+            sky_left=torch.zeros(w, 6, dtype=torch.int64, device=here),
+            sky_size=torch.zeros(w, 6, dtype=torch.int64, device=here),
         )
-        self._settle(s, first, dice)
-        self._survey(s, 16)
+        self._settle(s, size, dice)
+        politics.crown(land, s, silent=True)
+        survey(land, s, 16)
         return s
-
-    def _weather(self, dice: Dice) -> tuple[Tensor, Tensor, Tensor]:
-        """Maps of how high, wet and warm it is, `[worlds, rows, columns]`."""
-        across = torch.linspace(-1, 1, COLUMNS, device=self.device)[None, None]
-        along = torch.linspace(-1, 1, ROWS, device=self.device)[None, :, None]
-        height = 0.52 * _smooth(dice, 4, 6) + 0.3 * _smooth(dice, 8, 12)
-        height = height + 0.13 * _smooth(dice, 15, 24) + 0.05 * _smooth(dice, 30, 48)
-        rim = torch.maximum(across.abs(), along.abs())
-        height = height + 0.13 - 0.75 * (rim - 0.62).clamp(min=0) / 0.38
-        wet = 0.7 * _smooth(dice, 4, 7) + 0.3 * _smooth(dice, 12, 18)
-        warm = 0.5 - 0.5 * along + 0.5 * (_smooth(dice, 4, 6) - 0.5)
-        return height, wet, warm
 
     def _settle(self, s: State, people: Tensor, dice: Dice) -> None:
         """Give villages that start larger the houses and fields that they need."""
+        land = self.land
         for _ in range(8):
-            houses = self._owned(s, s.thing == HOUSE)
-            lacking = (houses + 1) * ROOM < people
-            spot = dice.uniform(0, 1, SQUARES) * self._sites(s)
-            best = torch.stack([spot * (s.owner == k) for k in self.numbers_of_kingdoms], 1)
-            value, where = best.max(2)
-            self._claim(s, where, lacking & (value > 0))
-        fields = (s.thing == NOTHING) & self._soil(s) & (s.owner > 0)
-        share = (people / 45).clamp(max=0.6)
-        share = torch.cat([torch.zeros_like(share[:, :1]), share], 1).gather(1, s.owner)
-        chosen = fields & (dice.uniform(0, 1, SQUARES) < share)
-        s.thing = torch.where(chosen, PLOWED + dice.whole(3, SQUARES), s.thing)
+            lacking = (land.tally(s)[..., HOUSE] + 1) * ROOM < people
+            spot = dice.uniform(0, 1, land.squares) * sites(land, s)[0]
+            value, where = (spot[:, None] * (s.owner[:, None] == land.sides[:, None])).max(2)
+            self._claim(s, where, lacking & (value > 0), torch.full_like(where, HOUSE))
+        fields = (s.thing == NOTHING) & soil(s.ground) & (s.owner > 0)
+        share = F.pad((people / 45).clamp(max=0.6), (1, 0)).gather(1, s.owner)
+        chosen = fields & (dice.uniform(0, 1, land.squares) < share)
+        s.thing = torch.where(chosen, PLOWED + dice.whole(3, land.squares), s.thing)
 
-    # Helpers
-
-    def _map(self, values: Tensor) -> Tensor:
-        return values.view(*values.shape[:-1], ROWS, COLUMNS)
-
-    def _owned(self, s: State, squares: Tensor) -> Tensor:
-        """How many of these squares each kingdom owns, `[worlds, kingdoms]`."""
-        count = torch.zeros(self.num_worlds, self.kingdoms + 1, device=self.device)
-        return count.scatter_add_(1, s.owner, squares.float())[:, 1:]
-
-    def _sum(self, s: State, values: Tensor) -> Tensor:
-        """The sum over the people of each kingdom, `[worlds, kingdoms]`."""
-        total = torch.zeros(self.num_worlds, self.kingdoms, device=self.device)
-        return total.scatter_add_(1, s.side - 1, (values * s.alive).float())
-
-    def _soil(self, s: State) -> Tensor:
-        return (s.ground >= GRASS) & (s.ground <= STEPPE)
-
-    def _sites(self, s: State) -> Tensor:
-        """Where a house can be built, if the land belongs to the builder."""
-        built = ((s.thing == HOUSE) | (s.thing == HALL)).float()
-        crowded = F.max_pool2d(self._map(built)[:, None], 3, 1, 1).flatten(1) > 0
-        dry = (s.ground >= BEACH) & (s.ground <= HILLS)
-        return dry & ~crowded & ((s.thing == NOTHING) | (s.thing == STUMP) | (s.thing == RUIN))
-
-    def _claim(self, s: State, where: Tensor, really: Tensor) -> None:
-        """Build a house for each kingdom that `really` does, with the free land around it."""
-        spread = torch.arange(SQUARES, device=self.device)
-        for number in range(self.kingdoms):
-            far = _steps(where[:, number, None], spread[None])
-            mine = really[:, number, None]
-            s.thing = torch.where(mine & (far == 0), HOUSE, s.thing)
-            free = (s.owner == 0) & (s.ground >= BEACH)
-            s.owner = torch.where(mine & free & (far <= REACH), number + 1, s.owner)
-
-    def _survey(self, s: State, times: int = 2) -> None:
-        """Pass on from square to square how far it is to everything. So people find their way
-        around lakes and mountains, and news of what changed travels a few squares per tick."""
-        kingdom = self.numbers_of_kingdoms[None, :, None]
-        thing, owner = s.thing[:, None], s.owner[:, None]
-        mine = owner == kingdom
-        built = (thing == HOUSE) | (thing == HALL)
-        enemies = torch.zeros(
-            self.num_worlds, self.kingdoms + 1, SQUARES, dtype=torch.bool, device=self.device
-        )
-        who, slot = s.alive.nonzero(as_tuple=True)
-        enemies[who, s.side[who, slot], s.at[who, slot]] = True
-        # An enemy is a building of theirs, or one of them on our land.
-        count = enemies[:, 1:].long().sum(1, keepdim=True)
-        intruder = (count - enemies[:, 1:].long() > 0) & mine
-        goals = torch.cat(
-            [
-                thing == TREE,
-                thing == BUSH,
-                thing == ROCK,
-                mine & built,
-                mine & (thing == RIPE),
-                mine & self._sites(s)[:, None],
-                (built & (owner > 0) & ~mine) | intruder,
-            ],
-            1,
-        )
-        goals = self._map(goals)
-        blocked = self._map(_blocked(s.ground))[:, None]
-        near = s.near
-        for _ in range(times):
-            wide = F.pad(near, (1, 1, 1, 1), value=FAR)
-            beside = torch.minimum(
-                torch.minimum(wide[:, :, 1:-1, :-2], wide[:, :, 1:-1, 2:]),
-                torch.minimum(wide[:, :, :-2, 1:-1], wide[:, :, 2:, 1:-1]),
-            )
-            near = (beside + 1).clamp(max=FAR).masked_fill(goals, 0).masked_fill(blocked, FAR)
-        s.near = near
-
-    def _distances(self, s: State, at: Tensor) -> Tensor:
-        """`[worlds, people, places]`: how far it is from a square to each of PLACES."""
-        near = s.near.flatten(2)
-        k, side = self.kingdoms, s.side - 1
-        which = torch.stack(
-            [
-                3 + side,
-                *(torch.full_like(side, shared) for shared in range(3)),
-                *(3 + part * k + side for part in (1, 2, 3)),
-            ],
-            2,
-        )
-        return near[self.world[:, None, None], which, at[..., None]]
+    def _claim(self, s: State, where: Tensor, really: Tensor, what: Tensor) -> None:
+        """Put up a building for each kingdom that `really` does, and claim the free land around."""
+        land = self.land
+        far = land.around(where).masked_fill(~really[..., None], FAR)
+        # Where two of them build on one square or claim it, the first one gets it.
+        turn = (land.kingdoms + 1 - land.sides).to(torch.int16)[:, None]
+        built = ((far == 0) * turn).amax(1).long()
+        kind = what.gather(1, (land.kingdoms - built).clamp(max=land.kingdoms - 1))
+        s.thing = torch.where(built > 0, kind, s.thing)
+        close = ((far <= REACH) * turn).amax(1).long()
+        free = (s.owner == 0) & (s.ground >= BEACH) & (close > 0)
+        s.owner = torch.where(free, land.kingdoms + 1 - close, s.owner)
 
     # The rules
 
     def tick(self, s: State, act: Mapping[str, Tensors], dice: Dice) -> Happened:
+        land, every = self.land, self.land.every
+        s.news = torch.zeros_like(s.news)
+        s.empty, s.vacant = ~s.alive, s.hall <= 0
+        there = s.hall > 0
+        politics.rule(land, s, act["ruler"])
+        s.clock = s.clock + 1
         do = act["person"]["do"].where(s.alive, REST)
-        world = self.world[:, None]
-        before, stock = s.at, s.stock
-        s.empty = ~s.alive
+        s.doing = do
+        size = land.sum(s, s.alive).clamp(min=1)
+        part = land.sum(s, s.alive) / total(s)
+        have = land.tally(s)
+        houses, room = have[..., HOUSE], ROOM + 2 * s.knows[..., MASONRY]
+        fields = have[..., PLOWED] + have[..., GREEN] + have[..., RIPE]
+        owned = have.sum(2)
+        crowded = size > 0.7 * room * (houses + 1)
+        short = fields < TENDED * size
+        plan = self._plan(s, have, size, crowded)
+        s.skills = s.skills.clone()
 
-        # Walking: to a neighbour that is nearer to the goal, or anywhere.
-        steps = _beside(s.at)  # [worlds, people, 4]
-        blocked = _blocked(s.ground)[world[..., None], steps] | (steps == s.at[..., None])
-        far = torch.stack([self._distances(s, steps[..., i]) for i in range(4)], 2)
-        goal = (do - HOME).clamp(0, len(PLACES) - 1)
-        far = far.gather(3, goal[..., None, None].expand(-1, -1, 4, 1))[..., 0]
-        far = torch.where((do == WANDER)[..., None], 0, far)
-        luck = dice.uniform(0, 0.9, self.people, 4)
-        chosen = (far + luck + 1000 * blocked).argmin(2, keepdim=True)
-        walks = (do >= HOME) & (do <= WANDER) & ~blocked.gather(2, chosen)[..., 0]
-        s.at = torch.where(walks, steps.gather(2, chosen)[..., 0], s.at)
-        s.at = s.at.where(s.alive, before)
+        front = self._distances(s, s.at)[..., PLACES.index("enemy")]
+        self._walk(s, do, dice)
+        ahead = self._distances(s, s.at)[..., PLACES.index("enemy")]
+        marched = (front - ahead) * ((front < FAR) & (ahead < FAR) & (s.age >= GROWN))
 
         # Gathering. If two want the same thing, one of them gets it.
         under = s.thing.gather(1, s.at)
-        takes = self._first(s.at, do == GATHER)
-        found = torch.where(under == TREE, WOOD, torch.where(under == ROCK, STONE, FOOD)) + 1
+        strong, clever = s.gifts[..., STRONG], s.gifts[..., CLEVER]
+        farming, craft = s.skills[..., FARMING], s.skills[..., CRAFT]
+        able = LOAD * (0.7 + 0.6 * strong) * torch.where(s.age >= GROWN, 1.0, 0.5)
+        found = self.gives[under]
+        ours = (under != RIPE) | (s.owner.gather(1, s.at) == s.side)
+        takes = land.first(s.at, (do == GATHER) & (found > 0) & ours, land.squares)
+        crop, hard = under == RIPE, found > FOOD + 1
+        tools, tillage = land.of(s, s.knows[..., TOOLS]), land.of(s, s.knows[..., TILLAGE])
+        better = torch.where(hard, (0.8 + 0.7 * craft) * (1 + 0.4 * tools), 1.0)
+        better = torch.where(crop, (0.8 + 0.7 * farming) * (1 + 0.5 * tillage), better)
+        better = better * torch.where(under == ORE, 1.6, 1.0)
         s.load = torch.where(takes, found, s.load)
-        used = (under == ROCK) & (dice.uniform(0, 1, self.people) < 0.04)
-        left = torch.where(used, NOTHING, self.after[under])
-        self._put(s, s.at, takes, left)
+        s.amount = torch.where(takes, able * better, s.amount)
+        luck = dice.uniform(0, 1, land.people)
+        used = ((under == ROCK) | (under == ORE)) & (luck < 0.04)
+        land.put(s, s.at, takes, torch.where(used, NOTHING, self.after[under]))
+        self._hunt(s, (do == GATHER) & (found == 0) & (s.load == 0), able)
 
-        # Whoever comes home hands over what they carry.
+        # Whoever comes home hands over what they carry. The less there is, the more it is worth,
+        # and wood and stone count only if there is a use for them. Rulers say what counts most.
         home = self._distances(s, s.at)[..., 0] <= 1
         gives = s.alive & home & (s.load > 0) & (do != GATHER)
-        brought = F.one_hot(s.load, 4)[..., 1:] * LOAD * gives[..., None]
-        size = self._sum(s, s.alive).clamp(min=1)
-        houses = self._owned(s, s.thing == HOUSE)
-        fields = self._owned(s, (s.thing >= PLOWED) & (s.thing <= RIPE))
-        crowded, short = size > 0.7 * ROOM * (houses + 1), fields < TENDED * size
-        # The less there is, the more it is worth. Wood and stone only if there is a use for them,
-        # or people would waste them so that bringing more pays again.
-        needs = [torch.ones_like(crowded), crowded | short, crowded]
+        brought = F.one_hot(s.load, 4)[..., 1:] * (s.amount * gives)[..., None]
+        builds_more = crowded | (plan != HOUSE)
+        needs = [torch.ones_like(crowded), builds_more | short, builds_more]
         use = 0.1 + 0.9 * torch.stack(needs, 2).float()
-        worth = use / (1 + stock / (size[..., None] * self.enough))
-        paid = (brought / LOAD * worth[world, s.side - 1]).sum(2)
-        gained = torch.stack([self._sum(s, brought[..., i]) for i in range(3)], 2)
+        worth = use / (1 + s.stock / (size[..., None] * self.enough))
+        wants = 0.85 + 0.75 * F.one_hot(s.focus, 4)  # food, building, knowledge, war
+        worth = worth * wants[..., [0, 1, 1]]
+        paid = (brought / LOAD * worth[every, s.side - 1]).sum(2)
+        gained = torch.stack([land.sum(s, brought[..., i]) for i in range(3)], 2)
         s.stock = torch.minimum(s.stock + gained, STORE * (houses + 1)[..., None])
         s.load = s.load.masked_fill(gives, 0)
 
         # Building and plowing, one of each per kingdom and tick. It pays if it was needed.
-        needed, useful = crowded.gather(1, s.side - 1), short.gather(1, s.side - 1)
-        builds = self._chosen(s, do == BUILD)
-        plows = self._chosen(s, do == PLOW)
-        spot = self._where(s, builds)
-        self._claim(s, spot, builds.any(1)[:, None] & (self._sum(s, builds) > 0))
-        self._put(s, s.at, plows, torch.full_like(under, PLOWED))
-        s.stock = s.stock - self._sum(s, builds)[..., None] * self.costs
-        s.stock[..., WOOD] -= self._sum(s, plows) * FIELD_COSTS
+        side = s.side - 1
+        cost = self.costs[plan]
+        needed = builds_more.gather(1, side)
+        free, coast = sites(land, s)
+        mine = s.owner.gather(1, s.at) == s.side
+        sails = land.of(s, s.knows[..., SAILING])
+        fits = (mine & free.gather(1, s.at)) | (sails & coast.gather(1, s.at))
+        pays = land.of(s, builds_more & (s.stock >= cost).all(2))
+        builds = land.first(side, (do == BUILD) & fits & pays, land.kingdoms)
+        fertile = soil(s.ground).gather(1, s.at) & ((under == NOTHING) | (under == STUMP))
+        wood = land.of(s, s.stock[..., WOOD]) >= FIELD_COSTS
+        plows = land.first(side, (do == PLOW) & mine & fertile & wood, land.kingdoms)
+        spot = torch.zeros_like(s.seat).scatter_add_(1, side, s.at * builds)
+        self._claim(s, spot, land.sum(s, builds) > 0, plan)
+        land.put(s, s.at, plows & ~builds, torch.full_like(under, PLOWED))
+        s.stock = s.stock - land.sum(s, builds * (1 - 0.3 * craft))[..., None] * cost
+        s.stock[..., WOOD] -= land.sum(s, plows) * FIELD_COSTS
         s.stock = s.stock.clamp(min=0)  # both may have counted on the same wood
 
-        # War.
-        fights = s.alive & (do == FIGHT)
-        dealt, hurt = self._fight(s, fights)
-        lost = self._siege(s, fights & (dealt == 0), dice)
+        # Studying. The more do it, the less each of them finds.
+        studies = s.alive & (do == STUDY) & home & (s.age >= GROWN)
+        students = land.sum(s, studies)
+        school = 1 + 0.5 * have[..., SCHOOL].clamp(max=4)
+        thinks = studies * (0.5 + clever) * (0.5 + s.skills[..., KNOWLEDGE])
+        alone = 1 / (1 + students / (0.12 * size))
+        politics_found = politics.discover(land, s, 0.05 * land.sum(s, thinks) * alone * school)
+        # What is left to find out makes it worth the time.
+        left = 1.1 - s.knows.float().mean(2)
+        learned = 0.06 * thinks * land.of(s, alone * wants[..., 2] * left)
+        learned = learned + 0.5 * land.of(s, politics_found)
 
-        # Eating.
-        s.fed = s.fed - HUNGER
-        hungry = s.alive & (s.fed < 0.5)
-        asks = self._sum(s, hungry & (s.owner.gather(1, s.at) == s.side))
-        served = (s.stock[..., FOOD] / (asks * MEAL).clamp(min=1e-6)).clamp(max=1)
-        luck = dice.uniform(0, 1, self.people)
-        eats = hungry & (s.owner.gather(1, s.at) == s.side)
-        eats = eats & (luck < served.gather(1, s.side - 1))
-        s.stock[..., FOOD] = (s.stock[..., FOOD] - self._sum(s, eats) * MEAL).clamp(min=0)
-        snack = hungry & ~eats & (s.load == FOOD + 1) & (s.fed < 0.25)
-        s.load = s.load.masked_fill(snack, 0)
-        s.fed = (s.fed + 0.5 * (eats | snack)).clamp(0, 1)
-        s.health = (s.health + torch.where(s.fed > 0, 0.01, -0.03) - hurt).clamp(max=1)
+        # War, wolves, fire, falling rocks and disease.
+        far = land.steps(s.at[:, :, None], s.at[:, None])
+        close = (far <= 1) & s.alive[:, None] & s.alive[:, :, None]
+        dealt, hurt = self._fight(s, do == FIGHT, close)
+        force, struck, raids = self._siege(s, (do == FIGHT) & (dealt == 0), have, dice)
+        hurt = hurt + struck + nature.weather(land, s, dice) + nature.burn(land, s, dice)
+        hurt = hurt + nature.roam(land, s, self.growth, dice)
+        hurt = hurt + nature.sicken(land, s, close, dice)
+        wet = (s.ground.gather(1, s.at) <= SEA) & ~sails
+        hurt = hurt * (1.25 - 0.5 * s.gifts[..., HARDY]) + 0.05 * wet
 
-        # Death, of hunger, in war or of age.
+        self._practise(s, FARMING, 0.05 * (takes & crop) + 0.05 * plows)
+        self._practise(s, CRAFT, 0.05 * (takes & hard) + 0.15 * builds)
+        self._practise(s, FIGHTING, 0.02 * (dealt > 0))
+        self._practise(s, KNOWLEDGE, 0.006 * studies)
+
+        self._eat(s, mine, hurt, dice)
         s.age = s.age + 1
         killed = s.alive & (s.health <= 0)
-        old = s.alive & (s.age > s.lifespan)
+        old = s.alive & (s.age > s.lifespan) & s.law[:, AGING, None]
+        dead = land.sum(s, killed | old)
         s.alive = s.alive & ~killed & ~old
-        born = self._birth(s, dice)
-        self._neglect(s, fields / size, ROOM * houses / size, dice)
-        self._grow(s, dice)
-        self._survey(s)
+        born = self._birth(s, houses, room, dice)
 
-        remain = (self._sum(s, s.alive) > 0) & (s.hall > 0)
-        s.hall = torch.where(self._sum(s, s.alive) > 0, s.hall, -1.0)
-        over = remain.sum(1) < min(2, self.kingdoms)
+        fallen, won = politics.conquer(land, s, force)
+        politics.abandon(land, s)
+        politics.please(land, s)
+        politics.crown(land, s)
+        split = politics.rebel(land, s, dice)
+        nature.neglect(land, s, fields / size, room * houses / size, dice)
+        nature.grow(land, s, self.growth, dice)
+        survey(land, s)
+
+        lost = land.of(s, there & split) | (land.of(s, s.hall) <= 0)
+        gone = there & (s.hall <= 0)
+        gains = (land.tally(s).sum(2) - owned).clamp(-60, 60) * (there & ~gone)
+        # Fierce people enjoy a war, and fierce rulers want what others have. The rest do not.
+        wild = s.gifts[..., FIERCE]
+        eager = wild.gather(1, s.king)
         return Happened(
             reward={
                 "person": {
                     "brought": paid,
-                    "built": 2.0 * (builds & needed),
-                    "plowed": 0.4 * (plows & useful),
+                    "built": 2.0 * (builds & needed) * land.of(s, wants[..., 1]),
+                    "plowed": 0.4 * (plows & short.gather(1, side)),
+                    "learned": learned,
                     # Everybody is glad of every child, and the more so the fewer they are.
-                    "children": 2.0 * (born / size).gather(1, s.side - 1),
-                    "fought": 2.0 * dealt,
+                    "children": 2.0 * land.of(s, born / size),
+                    "fought": (0.4 + 2.4 * wild)
+                    * (dealt + 0.1 * raids)
+                    * land.of(s, wants[..., 3]),
+                    # Whoever goes to war is paid for the way there, and charged for the way back.
+                    "marched": 0.1 * wild * marched,
+                    "won": (1 + 6 * wild) * land.of(s, won),
                     "lost": -2.0 * lost,
                     "died": -1.0 * killed,
-                }
+                },
+                "ruler": {
+                    "grew": 0.1 * (1.5 - eager) * (born - dead),
+                    # To be more than the others counts too, and that is what wars are about.
+                    "power": 24.0 * eager * (land.sum(s, s.alive) / total(s) - part) * there,
+                    "land": 0.015 * gains,
+                    "discovered": 0.7 * politics_found,
+                    "raided": 0.5 * eager * land.sum(s, raids) / size,
+                    "won": 12.0 * eager * won,
+                    "lost": -2.0 * split,
+                    "fell": -5.0 * (gone | fallen),
+                },
             },
-            over=over,
+            over=torch.zeros(self.num_worlds, dtype=torch.bool, device=self.device),
             events={"person": {"built": builds, "killed": killed}},
         )
 
-    def _first(self, at: Tensor, wants: Tensor) -> Tensor:
-        """Of all people who want something on the same square, one."""
-        slot = torch.arange(self.people, device=self.device).expand_as(at)
-        best = torch.full((self.num_worlds, SQUARES), self.people, device=self.device)
-        best = best.scatter_reduce(1, at, slot.where(wants, self.people), "amin")
-        return wants & (best.gather(1, at) == slot)
+    def _plan(self, s: State, have: Tensor, size: Tensor, crowded: Tensor) -> Tensor:
+        """`[worlds, kingdoms]`: what each kingdom builds next."""
+        ready = s.knows[..., MASONRY] & ~crowded
+        war = (s.relation == WAR).any(2) | (s.focus == 3)
+        tower = ready & war & (have[..., TOWER] < size / 18)
+        school = ready & (have[..., SCHOOL] < size / 25)
+        return torch.where(tower, TOWER, torch.where(school, SCHOOL, HOUSE))
 
-    def _chosen(self, s: State, wants: Tensor) -> Tensor:
-        """Of all people of a kingdom who want something, one."""
-        slot = torch.arange(self.people, device=self.device).expand_as(s.at)
-        best = torch.full((self.num_worlds, self.kingdoms), self.people, device=self.device)
-        best = best.scatter_reduce(1, s.side - 1, slot.where(wants, self.people), "amin")
-        return wants & (best.gather(1, s.side - 1) == slot)
+    def _walk(self, s: State, do: Tensor, dice: Dice) -> None:
+        """To a neighbouring square that is nearer to the goal, or anywhere."""
+        land, before = self.land, s.at
+        steps = land.beside(s.at)  # [worlds, people, 4]
+        ground = s.ground[land.every[..., None], steps]
+        sails = land.of(s, s.knows[..., SAILING])[..., None]
+        blocked = (ground >= maps.MOUNTAIN) | ((ground <= SEA) & ~sails)
+        blocked = blocked | (steps == s.at[..., None])
+        goal = (do - HOME).clamp(0, len(PLACES) - 1)
+        which = self._maps(s).gather(2, goal[..., None]).expand(-1, -1, 4)
+        far = s.near.flatten(2)[land.every[..., None], which, steps].float()
+        far = torch.where((do == WANDER)[..., None], 0, far)
+        luck = dice.uniform(0, 0.9, land.people, 5)
+        chosen = (far + luck[..., :4] + 1000 * blocked).argmin(2, keepdim=True)
+        fast = 0.65 + 0.4 * s.gifts[..., SWIFT] - 0.25 * (s.sick > 0)
+        fast = fast + 0.3 * (s.worn.gather(1, s.at) > TRODDEN)
+        walks = (do >= HOME) & (do <= WANDER) & ~blocked.gather(2, chosen)[..., 0]
+        walks = walks & (luck[..., 4] < 0.9 * fast) & s.alive
+        s.at = torch.where(walks, steps.gather(2, chosen)[..., 0], before)
+        s.worn = s.worn.scatter_add(1, s.at, walks.float())
 
-    def _where(self, s: State, chosen: Tensor) -> Tensor:
-        """The square of the one person that was chosen in each kingdom."""
-        where = torch.zeros(self.num_worlds, self.kingdoms, dtype=torch.int64, device=self.device)
-        return where.scatter_add_(1, s.side - 1, s.at * chosen)
+    def _hunt(self, s: State, wants: Tensor, able: Tensor) -> None:
+        """Take the nearest deer beside each hunter. One hunter gets it."""
+        land, count = self.land, self.animals
+        if not count:
+            return
+        deer = torch.arange(count, device=self.device) < nature.deer_places(count)
+        far = land.steps(s.at[:, :, None], s.beast_at[:, None])
+        far = far.masked_fill(~(deer & (s.beast >= 0))[:, None], FAR)
+        near, which = far.min(2)
+        gets = land.first(which, wants & (near <= 1), count)
+        taken = torch.zeros_like(s.beast_at).scatter_add_(1, which, gets.long()) > 0
+        s.beast = s.beast.masked_fill(taken, -1)
+        s.load = s.load.masked_fill(gets, FOOD + 1)
+        s.amount = torch.where(gets, 1.8 * able * (0.7 + 0.6 * s.gifts[..., SWIFT]), s.amount)
 
-    def _put(self, s: State, at: Tensor, where: Tensor, what: Tensor) -> None:
-        """Change the things on some squares, at most one person for each."""
-        change = torch.zeros_like(s.thing).scatter_add_(1, at, (what + 1) * where)
-        s.thing = torch.where(change > 0, change - 1, s.thing)
+    def _practise(self, s: State, skill: int, much: Tensor) -> None:
+        """Whoever does something gets better at it, and clever people faster."""
+        now = s.skills[..., skill]
+        pace = much * (0.5 + s.gifts[..., CLEVER])
+        s.skills[..., skill] = now + pace * (1 - now)
 
-    def _fight(self, s: State, fights: Tensor) -> tuple[Tensor, Tensor]:
+    def _strength(self, s: State) -> Tensor:
+        """How hard each person hits. 1 is usual."""
+        king = s.gifts[..., STRONG].gather(1, s.king)
+        arms = (1 + 0.5 * s.knows[..., IRON]) * (0.9 + 0.2 * king)
+        trained = 0.7 + 0.8 * s.skills[..., FIGHTING]
+        return (0.6 + 0.8 * s.gifts[..., STRONG]) * trained * self.land.of(s, arms)
+
+    def _foes(self, s: State) -> Tensor:
+        """`[worlds, people, people]`: who is at war with whom."""
+        war = self.land.at_war(s)
+        return war[self.land.every[..., None], s.side[:, :, None], s.side[:, None]]
+
+    def _fight(self, s: State, fights: Tensor, close: Tensor) -> tuple[Tensor, Tensor]:
         """How much each person hurt others, and was hurt."""
-        if not self.war:
-            return torch.zeros_like(s.fed), torch.zeros_like(s.fed)
-        reach = _steps(s.at[:, :, None], s.at[:, None]) <= 1
-        foes = reach & (s.side[:, :, None] != s.side[:, None]) & s.alive[:, None]
-        hits = foes & fights[:, :, None]
-        each = HIT / hits.sum(2).clamp(min=1)
-        return HIT * hits.any(2), (hits * each[..., None]).sum(1)
+        land = self.land
+        force = HIT * self._strength(s)
+        hits = close & self._foes(s) & fights[:, :, None]
+        count = hits.sum(2)
+        hurt = (hits * (force / count.clamp(min=1))[..., None]).sum(1)
+        dealt = force * (count > 0)
+        if self.animals:
+            slots = torch.arange(self.animals, device=self.device)
+            wolves = (slots >= nature.deer_places(self.animals)) & (s.beast >= 0)
+            near = land.steps(s.at[:, :, None], s.beast_at[:, None]) <= 1
+            hit = near & wolves[:, None] & (fights & (count == 0))[..., None]
+            s.beast = torch.where(hit.sum(1) >= 1, s.beast - 0.5, s.beast)
+            s.beast = torch.where(wolves & (s.beast < 0), -1, s.beast)
+            dealt = dealt + 0.3 * force * hit.any(2)
+        return dealt, hurt
 
-    def _siege(self, s: State, free: Tensor, dice: Dice) -> Tensor:
-        """Tear down the buildings of others. Returns whose kingdom has fallen."""
-        lost = torch.zeros_like(s.alive)
-        if not self.war:
-            return lost
+    def _siege(
+        self, s: State, free: Tensor, have: Tensor, dice: Dice
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Burn down the buildings of enemies. Returns how hard each hall was hit by each kingdom,
+        how much their towers hurt whoever comes, and who burns or hits a building."""
+        land, k = self.land, self.land.kingdoms
         whose, under = s.owner.gather(1, s.at), s.thing.gather(1, s.at)
-        there = free & (whose > 0) & (whose != s.side)
-        burns = there & (under == HOUSE) & (dice.uniform(0, 1, self.people) < 0.12)
-        self._put(s, s.at, self._first(s.at, burns), torch.full_like(under, RUIN))
+        enters = s.alive & land.at_war(s)[land.every, whose, s.side]
+        there = free & enters
+        torch_ = there & building(under) & (under != HALL)
+        lit = torch_ & (dice.uniform(0, 1, land.people) < 0.12)
+        flames = torch.zeros_like(s.thing).scatter_add_(1, s.at, lit.long()) > 0
+        nature.ignite(s, flames)
         at_hall = there & (under == HALL)
-        force = torch.zeros(self.num_worlds, (self.kingdoms + 1) ** 2, device=self.device)
-        pair = whose * (self.kingdoms + 1) + s.side
-        force = force.scatter_add_(1, pair, at_hall.float())
-        force = force.view(-1, self.kingdoms + 1, self.kingdoms + 1)[:, 1:, 1:]
-        s.hall = torch.where(
-            s.hall > 0, (s.hall + 0.004).clamp(max=1) - SIEGE * force.sum(2), s.hall
-        )
-        fallen = (s.hall <= 0) & (force.sum(2) > 0)
-        if not fallen.any():
-            return lost
-        # Its land and its people go to whoever brought the most. Only one falls in a tick.
-        fallen = fallen & (fallen.cumsum(1) == 1)
-        winner = force.argmax(2) + 1  # [worlds, kingdoms]
-        zero = torch.zeros_like(winner[:, :1])
-        become = torch.where(fallen, winner, self.numbers_of_kingdoms)
-        become = torch.cat([zero, become], 1)
-        lost = s.alive & fallen.gather(1, s.side - 1)
-        gone = torch.cat([zero.bool(), fallen], 1).gather(1, s.owner)
-        s.thing = torch.where(gone & (s.thing == HALL), HOUSE, s.thing)
-        spoils = torch.zeros_like(s.stock)
-        spoils = spoils.scatter_add_(
-            1, (winner - 1)[..., None].expand(-1, -1, 3), s.stock * fallen[..., None]
-        )
-        s.stock = s.stock.masked_fill(fallen[..., None], 0) + spoils
-        s.owner, s.side = become.gather(1, s.owner), become.gather(1, s.side)
-        s.hall = s.hall.masked_fill(fallen, -1)
-        return lost
+        force = torch.zeros(self.num_worlds, (k + 1) ** 2, device=self.device)
+        force = force.scatter_add_(1, whose * (k + 1) + s.side, at_hall * self._strength(s))
+        force = force.view(-1, k + 1, k + 1)[:, 1:, 1:]
+        heals = 0.004 + 0.004 * s.knows[..., MASONRY]
+        s.hall = torch.where(s.hall > 0, (s.hall + heals).clamp(max=1) - SIEGE * force.sum(2), -1)
+        s.hall = torch.where((s.hall <= 0) & (force.sum(2) == 0), -1, s.hall)
+        count = torch.zeros(self.num_worlds, k + 1, device=self.device)
+        count = count.scatter_add_(1, whose, enters.float()).clamp(min=1)
+        shots = 0.06 * F.pad(have[..., TOWER], (1, 0)) / count
+        return force, enters * shots.gather(1, whose).clamp(max=0.06), torch_ | at_hall
 
-    def _birth(self, s: State, dice: Dice) -> Tensor:
+    def _eat(self, s: State, mine: Tensor, hurt: Tensor, dice: Dice) -> None:
+        land, side = self.land, s.side - 1
+        hunger = s.law[:, HUNGER, None]
+        ration = s.rations.float() - 1  # -1 for lean, 0 and 1 for plenty
+        s.fed = s.fed - HUNGRY * (1.15 - 0.3 * s.gifts[..., HARDY]) * hunger
+        friend = s.relation[land.every, side, (s.owner.gather(1, s.at) - 1).clamp(min=0)]
+        friend = (friend == ALLIANCE) & (s.owner.gather(1, s.at) > 0)
+        asks = s.alive & (mine | friend) & (s.fed < 0.5 + 0.12 * land.of(s, ration))
+        meal = 1 + 0.3 * ration
+        served = s.stock[..., FOOD] / (land.sum(s, asks) * meal).clamp(min=1e-6)
+        eats = asks & (dice.uniform(0, 1, land.people) < served.gather(1, side))
+        s.stock[..., FOOD] = (s.stock[..., FOOD] - land.sum(s, eats) * meal).clamp(min=0)
+        snack = s.alive & ~eats & (s.load == FOOD + 1) & (s.fed < 0.25)
+        s.load = s.load.masked_fill(snack, 0)
+        s.fed = (s.fed + 0.5 * (eats | snack)).clamp(0, 1)
+        heals = 0.01 + 0.008 * land.of(s, s.knows[..., MEDICINE]) + 0.004 * land.of(s, ration)
+        heals = heals * (s.sick <= 0)
+        s.health = (s.health + torch.where(s.fed > 0, heals, -0.03) - hurt).clamp(max=1)
+
+    def _birth(self, s: State, houses: Tensor, room: Tensor, dice: Dice) -> Tensor:
         """A child for each kingdom that has room and food for one, beside one of its people.
 
         Returns how many were born in each.
         """
-        size, houses = self._sum(s, s.alive), self._owned(s, s.thing == HOUSE)
+        land, p = self.land, self.land.people
+        size = land.sum(s, s.alive)
         plenty = s.stock[..., FOOD] > 3 + 0.3 * size
-        born = plenty & (size > 0) & (size < (houses + 1) * ROOM)
-        born = born & (dice.uniform(0, 1, self.kingdoms) < 0.012 * size.clamp(max=20))
+        born = plenty & (size > 0) & (size < (houses + 1) * room) & (s.hall > 0)
+        pace = 0.005 * size.clamp(max=24) * (1 + 0.25 * (s.rations - 1))
+        born = born & (dice.uniform(0, 1, land.kingdoms) < pace)
         # The first free place goes to the first kingdom with a child, and so on.
-        free = ~s.alive & s.empty
-        place = torch.where(free, free.cumsum(1), 0)
+        place = torch.where(~s.alive & s.empty, (~s.alive & s.empty).cumsum(1), 0)
         order = torch.where(born, born.cumsum(1), -1)
         match = place[:, :, None] == order[:, None]
-        new = match.any(2)
-        side = match.long().argmax(2) + 1
-        # Where one of them is, and all are as likely.
-        luck = dice.uniform(0, 1, self.people) * s.alive
-        ours = s.side[:, None] == self.numbers_of_kingdoms[None, :, None]
-        parent = (luck[:, None] * ours).argmax(2)
-        s.at = torch.where(new, s.at.gather(1, parent.gather(1, side - 1)), s.at)
+        new, side = match.any(2), match.long().argmax(2) + 1
+        # Two parents, and everybody who is grown is as likely.
+        ours = (s.side[:, None] == land.sides[:, None]) & s.alive[:, None]
+        luck = (
+            dice.uniform(0.01, 1, 2, p)[:, None]
+            * torch.where(s.age >= GROWN, 1, 0.01)[:, None, None]
+        )
+        parents = (luck * ours[:, :, None]).argmax(3)[land.every, side - 1]  # [worlds, people, 2]
+        one, other = parents.unbind(2)
+        mix = dice.uniform(0, 1, p, 5)
+        gifts = torch.lerp(s.gifts[land.every, one], s.gifts[land.every, other], mix)
+        gifts = (gifts + dice.uniform(-0.15, 0.16, p, 5)).clamp(0, 1)
+        taught = 0.2 * torch.maximum(s.skills[land.every, one], s.skills[land.every, other])
+        s.gifts = torch.where(new[..., None], gifts, s.gifts)
+        s.skills = torch.where(new[..., None], taught, s.skills)
+        s.folk = torch.where(new, s.folk.gather(1, one), s.folk)
+        s.name = torch.where(new, dice.whole(len(words.NAMES), p), s.name)
+        s.at = torch.where(new, s.at.gather(1, one), s.at)
+        s.loyalty = torch.where(new, s.loyalty.gather(1, one).clamp(min=0.4), s.loyalty)
         s.side = torch.where(new, side, s.side)
         s.fed, s.health = torch.where(new, 0.8, s.fed), torch.where(new, 1.0, s.health)
         s.load, s.age = s.load.masked_fill(new, 0), s.age.masked_fill(new, 0)
-        lifespan = (dice.uniform(150, 300, self.people) * SECOND).long()
-        s.lifespan = torch.where(new, lifespan, s.lifespan)
+        s.sick, s.doing = s.sick.masked_fill(new, 0), s.doing.masked_fill(new, 0)
+        years = dice.uniform(38, 75, p) * (0.8 + 0.4 * gifts[..., HARDY])
+        years = years * (1 + 0.15 * s.knows[..., MEDICINE][land.every, side - 1])
+        s.lifespan = torch.where(new, (years * YEAR).long(), s.lifespan)
         s.alive = s.alive | new
         born_to = torch.zeros_like(size).scatter_add_(1, side - 1, new.float())
         s.stock[..., FOOD] = (s.stock[..., FOOD] - 2 * born_to).clamp(min=0)
         return born_to
 
-    def _neglect(self, s: State, fields: Tensor, room: Tensor, dice: Dice) -> None:
-        """Nature takes back the fields and houses of which a kingdom has too many."""
-        luck = dice.uniform(0, 1, SQUARES)
-        zero = torch.zeros_like(fields[:, :1])
-        wild = torch.cat([zero + 9, fields / TENDED], 1).gather(1, s.owner) > 1.3
-        empty = torch.cat([zero + 9, room], 1).gather(1, s.owner) > 2.2
-        crops = (s.thing >= PLOWED) & (s.thing <= RIPE)
-        s.thing = torch.where(crops & wild & (luck < 0.01), NOTHING, s.thing)
-        s.thing = torch.where((s.thing == HOUSE) & empty & (luck < 0.004), RUIN, s.thing)
-
-    def _grow(self, s: State, dice: Dice) -> None:
-        luck, t = dice.uniform(0, 1, SQUARES), s.thing
-        for old, new, pace in (
-            (STUMP, TREE, 0.02),
-            (BARE, BUSH, 0.006),
-            (PLOWED, GREEN, 0.02),
-            (GREEN, RIPE, 0.02),
-            (RUIN, NOTHING, 0.01),
-        ):
-            t = torch.where((s.thing == old) & (luck < pace * self.growth), new, t)
-        # Forests come back on land that nobody uses.
-        wild = (s.ground == FOREST) & (s.owner == 0) & (s.thing == NOTHING)
-        s.thing = torch.where(wild & (luck < 0.002 * self.growth), STUMP, t)
-
     # What people know and can do
 
+    def _maps(self, s: State) -> Tensor:
+        """`[worlds, people, places]`: which map says how far it is to each of PLACES."""
+        k, side = self.land.kingdoms, s.side - 1
+        shared = [torch.full_like(side, i) for i in range(SHARED)]
+        return torch.stack([SHARED + side, *shared, *(SHARED + i * k + side for i in (1, 2, 3))], 2)
+
+    def _distances(self, s: State, at: Tensor) -> Tensor:
+        """`[worlds, people, places]`: how far it is from a square to each of PLACES."""
+        every = self.land.every[..., None]
+        return s.near.flatten(2)[every, self._maps(s), at[..., None]].long()
+
     def present(self, s: State) -> Mapping[str, Tensor]:
-        return {"person": s.alive}
+        return {"person": s.alive, "ruler": s.hall > 0}
+
+    def acting(self, s: State) -> Mapping[str, Tensor]:
+        """Rulers take their time to decide."""
+        turn = (s.clock % politics.TURN == 0)[:, None]
+        return {"ruler": (s.hall > 0) & turn}
 
     def legal(self, s: State) -> Mapping[str, Tensors]:
-        return {"person": {"do": self._legal(s)}}
+        near = politics.rivals(self.land, s)
+        war = near.there & s.law[:, WARS, None, None]
+        stances = torch.stack([torch.ones_like(war), near.there, war], 3)
+        return {
+            "person": {"do": self.known.can},
+            "ruler": {
+                "nearest": stances[:, :, 0],
+                "second": stances[:, :, 1],
+                "third": stances[:, :, 2],
+                "study": politics.possible(s),
+            },
+        }
 
-    def _legal(self, s: State) -> Tensor:
+    def _look(self, s: State) -> Known:
+        """Work out what people can know, once for everything that needs it."""
+        land = self.land
         far = self._distances(s, s.at)
-        goes = (far > 0) & (far < FAR)
-        under, whose = s.thing.gather(1, s.at), s.owner.gather(1, s.at)
-        stock = s.stock[self.world[:, None], s.side - 1]
-        ours, idle = whose == s.side, s.load == 0
-        grown = (under == TREE) | (under == BUSH) | (under == ROCK) | ((under == RIPE) & ours)
-        site = ours & self._sites(s).gather(1, s.at) & (stock >= self.costs).all(2)
-        soil = self._soil(s).gather(1, s.at) & ((under == NOTHING) | (under == STUMP))
-        field = ours & soil & (stock[..., WOOD] >= FIELD_COSTS)
-        around = self._around(s)
-        building = (whose > 0) & ~ours & ((under == HOUSE) | (under == HALL))
-        fight = self.war & ((around[..., 1] > 0) | building)
-        always = torch.ones_like(ours)
-        goes = torch.cat([goes[..., :6], goes[..., 6:] & self.war], 2)
-        return torch.stack([always, *goes.unbind(2), always, grown & idle, site, field, fight], 2)
+        close = (land.steps(s.at[:, :, None], s.at[:, None]) <= 1) & s.alive[:, None]
+        friends = (close & (s.side[:, :, None] == s.side[:, None])).sum(2) - 1
+        enemies = (close & self._foes(s)).sum(2)
+        beasts = land.steps(s.at[:, :, None], s.beast_at[:, None]) <= 1
+        beasts = beasts & (s.beast >= 0)[:, None]
+        deer = nature.deer_places(self.animals)
+        game, wolves = beasts[..., :deer].any(2), beasts[..., deer:].sum(2)
+        around = torch.stack([friends.clamp(min=0), enemies, wolves], 2)
 
-    def _around(self, s: State) -> Tensor:
-        """How many friends and enemies are beside each person."""
-        close = (_steps(s.at[:, :, None], s.at[:, None]) <= 1) & s.alive[:, None]
-        same = s.side[:, :, None] == s.side[:, None]
-        return torch.stack([(close & same).sum(2) - 1, (close & ~same).sum(2)], 2).clamp(min=0)
-
-    def _realm(self, s: State) -> Tensor:
-        """`[worlds, kingdoms, 9]`: how each kingdom is doing."""
-        size = self._sum(s, s.alive)
+        have = land.tally(s)
+        size = land.sum(s, s.alive)
         some = size.clamp(min=1)
-        houses = self._owned(s, s.thing == HOUSE)
-        fields = self._owned(s, (s.thing >= PLOWED) & (s.thing <= RIPE))
-        rivals = size[:, None].expand(-1, self.kingdoms, -1)
-        own = torch.eye(self.kingdoms, dtype=torch.bool, device=self.device)
-        rival = rivals.masked_fill(own, 0).amax(2)
-        lacks = (self.costs - s.stock).clamp(min=0).sum(2) / sum(HOUSE_COSTS)
-        return torch.cat(
+        room = (ROOM + 2 * s.knows[..., MASONRY]) * (have[..., HOUSE] + 1)
+        crowded = size > 0.7 * room
+        plan = self._plan(s, have, some, crowded)
+        cost, needed = self.costs[plan], crowded | (plan != HOUSE)
+        fields = have[..., PLOWED] + have[..., GREEN] + have[..., RIPE]
+        enemy = (size[:, None] * (s.relation == WAR)).amax(2)
+        lacks = (cost - s.stock).clamp(min=0).sum(2) / cost.sum(2)
+        realm = [
+            *(s.stock / some[..., None] / 4).clamp(max=1).unbind(2),
+            (size / room).clamp(max=1.5) / 1.5,
+            (size / 120).clamp(max=1),
+            (fields / some / 2).clamp(max=1),
+            (enemy / some / 2).clamp(max=1),
+            s.hall.clamp(0, 1),
+            lacks,
+            land.sum(s, s.loyalty) / some,
+            (s.insight / politics.price(s)).clamp(max=1),
+            (have[..., SCHOOL] / 4).clamp(max=1),
+            (have[..., TOWER] / 4).clamp(max=1),
+        ]
+
+        under, whose = s.thing.gather(1, s.at), s.owner.gather(1, s.at)
+        ours, idle, grown = whose == s.side, s.load == 0, s.age >= GROWN
+        sails = land.of(s, s.knows[..., SAILING])
+        free, coast = sites(land, s)
+        fits = (ours & free.gather(1, s.at)) | (sails & coast.gather(1, s.at))
+        earth = soil(s.ground).gather(1, s.at) & ((under == NOTHING) | (under == STUMP))
+        goes = (far > 0) & (far < FAR)
+        there = land.at_war(s)[land.every, whose, s.side] & building(under)
+        always = torch.ones_like(ours)
+        can = torch.stack(
             [
-                (s.stock / some[..., None] / 4).clamp(max=1),
-                torch.stack(
-                    [
-                        (size / ((houses + 1) * ROOM)).clamp(max=1.5) / 1.5,
-                        size / self.people,
-                        (fields / some / 2).clamp(max=1),
-                        (rival / some / 2).clamp(max=1),
-                        s.hall.clamp(0, 1),
-                        lacks,
-                    ],
-                    2,
-                ),
+                always,
+                *goes.unbind(2),
+                always,
+                idle & (((self.gives[under] > 0) & ((under != RIPE) | ours)) | game),
+                grown & fits & land.of(s, needed & (s.stock >= cost).all(2)),
+                grown & ours & earth & land.of(s, s.stock[..., WOOD] >= FIELD_COSTS),
+                grown & ((enemies > 0) | there | (wolves > 0)),
+                grown & (far[..., 0] <= 1),
             ],
             2,
         )
+        return Known(far, can, around, torch.stack(realm, 2))
 
     def see(self, s: State) -> Mapping[str, Tensors]:
-        far = self._distances(s, s.at)
-        own = torch.cat(
+        land = self.land
+        self.known = known = self._look(s)
+        side = s.side - 1
+        own = [
+            s.fed,
+            s.health.clamp(0, 1),
+            *F.one_hot(s.load, 4)[..., 1:].float().unbind(2),
+            (s.owner.gather(1, s.at) == s.side).float(),
+            (s.age / 1200).clamp(max=1),
+            (s.age >= GROWN).float(),
+            (s.sick > 0).float(),
+            s.loyalty,
+        ]
+        focus, knows = F.one_hot(s.focus, 4).float(), s.knows.float()
+        size = land.sum(s, s.alive).clamp(min=1)
+        power = land.sum(s, self._strength(s)).clamp(min=0.1)
+        near = politics.rivals(land, s)
+        every = land.world[:, None, None]
+        folk = s.folk.gather(1, s.king)
+        others = torch.stack(
             [
-                s.fed[..., None],
-                s.health[..., None].clamp(0, 1),
-                F.one_hot(s.load, 4)[..., 1:].float(),
-                (s.owner.gather(1, s.at) == s.side)[..., None].float(),
+                torch.ones_like(near.far),
+                1 / (1 + near.far / 20),
+                (size[every, near.who] / size[..., None] / 3).clamp(max=1),
+                (power[every, near.who] / power[..., None] / 3).clamp(max=1),
+                *F.one_hot(s.relation.gather(2, near.who), 3).float().unbind(3),
+                (s.since.gather(2, near.who) / 480).clamp(max=1),
+                (folk[every, near.who] == folk[..., None]).float(),
             ],
-            2,
+            3,
         )
         return {
             "person": {
-                "self": own,
-                "near": (1 - far / FAR) ** 2,
-                "realm": self._realm(s)[self.world[:, None], s.side - 1],
-                "around": (self._around(s) / 6).clamp(max=1).float(),
-                "legal": self._legal(s).float(),
-            }
+                "self": torch.stack(own, 2),
+                "gifts": s.gifts,
+                "skills": s.skills,
+                "near": (1 - known.far / FAR) ** 2,
+                "realm": known.realm[land.every, side],
+                "techniques": knows[land.every, side],
+                "wanted": focus[land.every, side],
+                "around": (known.around / 6).clamp(max=1),
+                "legal": known.can.float(),
+            },
+            "ruler": {
+                "realm": known.realm,
+                "techniques": knows,
+                "possible": politics.possible(s).float(),
+                "now": torch.cat([focus, F.one_hot(s.rations, 3).float()], 2),
+                "gifts": s.gifts[land.every, s.king],
+                "others": others * near.there[..., None],
+            },
         }
 
     def settler(self, s: State, dice: Dice) -> Mapping[str, Tensors]:
         """Sensible people: they do what their kingdom lacks most, and fight when they are more."""
-        can = self._legal(s)
-        realm = self._realm(s)[self.world[:, None], s.side - 1]
-        food, wood, stone, full, size, fields, rival, _, _ = realm.unbind(2)
-        slot = torch.arange(self.people, device=self.device)
+        land, can = self.land, self.known.can
+        realm = self.known.realm[land.every, s.side - 1]
+        food, wood, stone, full, size, fields, enemy, _, lacks = realm.unbind(2)[:9]
+        slot = land.slots
         do = torch.full_like(s.at, WANDER)
 
         def prefer(option: int, when: Tensor) -> None:
@@ -692,120 +891,246 @@ class Realm(TickWorld[State]):
             do = torch.where(when & can[..., option], option, do)
 
         everybody = torch.ones_like(can[..., 0])
-        war = (rival < 0.42) & (size > 0.12) & (slot % 3 != 0)
+        war = (enemy > 0) & (enemy < 0.6) & (size > 0.1) & (slot % 3 != 0)
         # From the least to the most important.
         prefer(HOME, everybody)
         prefer(WANDER, slot % 4 != 0)
+        prefer(STUDY, (slot % 5 == 0) | (s.gifts[..., CLEVER] > 0.7))
+        prefer(HOME, (slot % 5 == 0) | (s.gifts[..., CLEVER] > 0.7))
+        prefer(STUDY, self.known.far[..., 0] <= 1)
         prefer(WOODS, wood < 0.5)
         prefer(ENEMY, war)
         prefer(ROCKS, (stone < 0.1) & (slot % 3 == 0))
         prefer(WOODS, (wood < 0.3) & (slot % 3 == 1))
-        prefer(BERRIES, food < 0.3)
+        prefer(GAME, (food < 0.3) & (slot % 2 == 0))
+        prefer(BERRIES, (food < 0.3) & (slot % 2 == 1))
         prefer(HARVEST, (food < 0.8) & (slot % 3 != 1))
         prefer(PLOW, (fields < 0.6) & (slot % 2 == 0))
-        prefer(SITE, (full > 0.5) & (slot % 8 == 0))
+        prefer(SITE, ((full > 0.45) | (lacks == 0)) & (slot % 8 == 0))
         prefer(GATHER, do != WANDER)
-        prefer(BUILD, full > 0.5)
+        prefer(BUILD, everybody)
         prefer(HOME, s.load > 0)
         prefer(HOME, s.fed < 0.35)
         prefer(FIGHT, everybody)
-        return {"person": {"do": do}}
+        return {"person": {"do": do}, "ruler": self._govern(s)}
+
+    def _govern(self, s: State) -> Tensors:
+        """Rulers who attack the weak, side with the strong, and want what is missing."""
+        near = politics.rivals(self.land, s)
+        size = self.land.sum(s, s.alive).clamp(min=1)
+        ratio = size[self.land.world[:, None, None], near.who] / size[..., None]
+        calm = s.since.gather(2, near.who) > politics.CALM
+        bold = 0.4 + 0.7 * s.gifts[..., FIERCE].gather(1, s.king)[..., None]
+        now = s.relation.gather(2, near.who) == WAR
+        attack = near.there & (size[..., None] > 15) & s.law[:, WARS, None, None]
+        attack = attack & ((calm & (ratio < bold)) | (now & (ratio < 0.4 + bold)))
+        stance = torch.where(near.there & (ratio > 1.3), ALLIANCE, PEACE)
+        stance = torch.where(attack, WAR, stance)
+        food, full = self.known.realm[..., 0], self.known.realm[..., 3]
+        war = (s.relation == WAR).any(2)
+        focus = torch.where(food < 0.4, 0, torch.where(full > 0.45, 1, torch.where(war, 3, 2)))
+        rations = torch.where(food < 0.15, 0, torch.where(food > 0.6, 2, 1))
+        study = politics.possible(s).long().argmax(2)
+        names = ("nearest", "second", "third")
+        wishes = dict(zip(names, stance.unbind(2), strict=True))
+        return {**wishes, "focus": focus, "rations": rations, "study": study}
 
     # What there is to draw
 
     def layers(self, s: State, world: int) -> Sequence[Tensor]:
-        return [self._map(part[world]) for part in (s.ground, s.thing, s.owner)]
+        ground, thing = s.ground[world], s.thing[world]
+        walked = (s.worn[world] > TRODDEN) & soil(ground) & (thing == NOTHING)
+        parts = (torch.where(walked, PATH, ground), thing, s.owner[world], s.fire[world] > 0)
+        return [self.land.map(part) for part in parts]
 
     def draw(self, s: State, world: int) -> Sequence[Body]:
+        columns = self.land.columns
+        war = (s.relation[world] == WAR).any(1)[s.side[world] - 1]
+        busy = (s.doing[world] == ENEMY) | (s.doing[world] == FIGHT)
+        look = s.folk[world] * 3 + torch.where(war & busy, pictures.ARMED, pictures.WORKER)
+        look = torch.where(s.age[world] < GROWN, s.folk[world] * 3 + pictures.CHILD, look)
+        look = torch.where(s.ground[world, s.at[world]] <= SEA, pictures.BOAT, look)
+        whole = [s.at, s.side, look, s.name, s.title.gather(1, s.side - 1), s.folk]
+        whole += [s.age // YEAR, s.doing, s.load, s.sick > 0]
+        parts = [s.health.clamp(0, 1), s.fed, s.loyalty]
+        numbers = torch.stack([v if v is look else v[world] for v in whole], 1).long()
+        shares = torch.cat(
+            [torch.stack([v[world] for v in parts], 1), s.gifts[world], s.skills[world]], 1
+        )
         slots = cast("list[int]", s.alive[world].nonzero()[:, 0].tolist())
-        rows = cast("list[list[int]]", torch.stack([s.at[world], s.side[world]], 1).tolist())
+        rows = cast("list[list[int]]", numbers.tolist())
+        more = cast("list[list[float]]", (shares * 50).round().div(50).tolist())
         bodies: list[Body] = []
+        spots: dict[int, tuple[float, float]] = {}
         for slot in slots:
-            at, side = rows[slot]
+            at, *values = rows[slot]
             # Not all in the middle of a square, so that a crowd looks like one.
-            x = at % COLUMNS + 0.25 + 0.5 * (slot * 7 % 11) / 10
-            y = at // COLUMNS + 0.1 + 0.6 * (slot * 5 % 13) / 12
-            bodies.append(Body("person", slot, x=x, y=y, z=0, values=(side,)))
+            x = at % columns + 0.25 + 0.5 * (slot * 7 % 11) / 10
+            y = at // columns + 0.1 + 0.6 * (slot * 5 % 13) / 12
+            spots[slot] = (x, y)
+            bodies.append(Body("person", slot, x=x, y=y, z=0, values=(*values, *more[slot])))
+        bodies += self._crowns(s, world, rows, spots)
+        beasts = _whole(torch.stack([s.beast_at[world], s.beast_born[world]], 1))
+        for slot in cast("list[int]", (s.beast[world] >= 0).nonzero()[:, 0].tolist()):
+            at, born = beasts[slot]
+            kind = "deer" if slot < nature.deer_places(self.animals) else "wolf"
+            x, y = at % columns + 0.5, at // columns + 0.4
+            bodies.append(Body(kind, slot + born * self.animals, x=x, y=y, z=0))
+        names = {CLOUD: "cloud", LIGHTNING: "lightning", METEOR: "meteor", BLAST: "blast"}
+        sky = _whole(torch.stack([s.sky[world], s.sky_at[world], s.sky_left[world]], 1))
+        for slot, (what, at, left) in enumerate(sky):
+            if what:
+                x, y = at % columns + 0.5, at // columns + 0.5
+                falls = 2.0 * left if what == METEOR else 0
+                y += {CLOUD: 3.0, LIGHTNING: 0.0}.get(what, 0.0)
+                bodies.append(Body(names[what], slot, x=x + falls, y=y + 1.5 * falls, z=2))
+        return bodies
+
+    def _crowns(
+        self,
+        s: State,
+        world: int,
+        rows: Sequence[Sequence[int]],
+        spots: Mapping[int, tuple[float, float]],
+    ) -> Sequence[Body]:
+        """One for each kingdom, above the head of its ruler."""
+        kingdoms = [s.king, s.focus, s.rations, s.studies, s.title]
+        kingdoms += [self.land.sum(s, s.alive), self.land.tally(s).sum(2), *s.stock.unbind(2)]
+        whole = _whole(torch.stack([part[world] for part in kingdoms], 1))
+        insight = (s.insight / politics.price(s)).clamp(max=1)
+        loyal = self.land.sum(s, s.loyalty) / self.land.sum(s, s.alive).clamp(min=1)
+        fierce = s.gifts[..., FIERCE].gather(1, s.king)
+        parts = torch.stack([loyal, insight, fierce], 2)[world]
+        shares = cast("list[list[float]]", (parts * 50).round().div(50).tolist())
+        relation, knows = _whole(s.relation[world]), _whole(s.knows[world])
+        bodies: list[Body] = []
+        for k in cast("list[int]", (s.hall[world] > 0).nonzero()[:, 0].tolist()):
+            king, focus, rations, studies, title, *counts = whole[k]
+            if king not in spots:
+                continue
+            x, y = spots[king]
+            foe = next((whole[j][4] + 1 for j, r in enumerate(relation[k]) if r == WAR), 0)
+            ally = next((whole[j][4] + 1 for j, r in enumerate(relation[k]) if r == ALLIANCE), 0)
+            values = (k + 1, title, rows[king][3], *counts, shares[k][0], foe, ally)
+            values = (*values, focus, rations, studies, *shares[k][1:], *knows[k])
+            bodies.append(Body("ruler", k, x=x, y=y - 0.75, z=1, values=values))
         return bodies
 
     def numbers(self, s: State, world: int) -> Sequence[float]:
-        return cast("list[float]", self._sum(s, s.alive)[world].tolist())
+        laws = cast("list[float]", s.law[world].float().tolist())
+        return [*cast("list[float]", self.land.sum(s, s.alive)[world].tolist()), *laws]
+
+    def tell(self, s: State, world: int) -> Sequence[tuple[str, str]]:
+        titles = [words.TITLES[i] for i in cast("list[int]", s.title[world].tolist())]
+        said: list[tuple[str, str]] = []
+        rows = cast("list[list[int]]", s.news[world].tolist())
+        for what, about in enumerate(rows):
+            for k, number in enumerate(about):
+                if not number:
+                    continue
+                other = titles[number - 1] if number <= len(titles) else ""
+                technique = words.TECHNIQUES[(number - 1) % 6]
+                person = words.NAMES[(number - 1) % len(words.NAMES)]
+                sentence = words.sentence(what, titles[k], other, technique, person)
+                said.append((words.NEWS[what], sentence))
+        return said
 
 
-def _smooth(dice: Dice, rows: int, columns: int) -> Tensor:
-    """Hills and valleys from 0 to 1, `[worlds, ROWS, COLUMNS]`. More rows make them smaller."""
-    coarse = dice.uniform(0, 1, rows, columns)[:, None]
-    return F.interpolate(coarse, (ROWS, COLUMNS), mode="bicubic", align_corners=True)[:, 0]
+_GIFT = torch.tensor([HARDY, SWIFT, STRONG, CLEVER])  # what each folk has more of
 
 
-def _ground(height: Tensor, wet: Tensor, warm: Tensor) -> Tensor:
-    ground = torch.full_like(height, GRASS, dtype=torch.int64)
-    ground = torch.where(wet > 0.48, MEADOW, ground)
-    ground = torch.where(wet > 0.58, FOREST, ground)
-    ground = torch.where((warm > 0.72) & (wet < 0.55), STEPPE, ground)
-    ground = torch.where(warm < 0.2, TUNDRA, ground)
-    for low, what in ((0.71, HILLS), (0.78, MOUNTAIN), (0.86, PEAK)):
-        ground = torch.where(height > low, what, ground)
-    for high, what in ((0.44, BEACH), (0.41, SEA), (0.3, DEEP)):
-        ground = torch.where(height < high, what, ground)
-    return ground.flatten(1)
+def total(s: State) -> Tensor:
+    """`[worlds, 1]`: how many people there are."""
+    return s.alive.sum(1, keepdim=True).clamp(min=1)
 
 
-def _blocked(ground: Tensor) -> Tensor:
-    return (ground <= SEA) | (ground >= MOUNTAIN)
+def _whole(values: Tensor) -> list[list[int]]:
+    return cast("list[list[int]]", values.long().tolist())
 
 
-def _steps(a: Tensor, b: Tensor) -> Tensor:
-    """How far two squares are apart, if a step may also be diagonal."""
-    across = (a % COLUMNS - b % COLUMNS).abs()
-    return torch.maximum(across, (a // COLUMNS - b // COLUMNS).abs())
+def _draw(weights: Tensor, luck: Tensor) -> Tensor:
+    """Squares at random, `[worlds, count]`, the more likely the more they weigh."""
+    total = weights.cumsum(1)
+    return torch.searchsorted(total, luck * total[:, -1:]).clamp(max=weights.shape[1] - 1)
 
 
-def _beside(at: Tensor) -> Tensor:
-    """The four squares around one, or the square itself at the end of the map."""
-    x, y = at % COLUMNS, at // COLUMNS
-    return torch.stack(
-        [
-            at - (x > 0).long(),
-            at + (x < COLUMNS - 1).long(),
-            at - COLUMNS * (y > 0).long(),
-            at + COLUMNS * (y < ROWS - 1).long(),
-        ],
-        -1,
-    )
-
-
-def _scene(kingdoms: int) -> SceneDescription:
-    p = pictures
+def _scene(shape: tuple[int, int], kingdoms: int) -> SceneDescription:
+    p, (rows, columns) = pictures, shape
     things = {
         TREE: ("tree", p.TREES),
         STUMP: ("sapling", p.SAPLING),
         BUSH: ("berries", p.BUSH),
         BARE: ("bush", p.BARE),
         ROCK: ("rock", p.ROCK),
+        ORE: ("ore", p.ORE),
         PLOWED: ("field", p.FIELD[:1]),
         GREEN: ("young wheat", p.FIELD[1:2]),
         RIPE: ("ripe wheat", p.FIELD[2:]),
         HOUSE: ("house", p.HOUSE),
         HALL: ("hall", p.HALL),
+        SCHOOL: ("school", p.SCHOOL),
+        TOWER: ("tower", p.TOWER),
         RUIN: ("ruin", p.RUIN),
     }
-    tiles = [Tile("nothing")] + [Tile(name, pictures=drawn) for name, drawn in things.values()]
+    tiles = [Tile("nothing"), *(Tile(things[i][0], pictures=things[i][1]) for i in range(1, 15))]
     lands = [Tile("nobody"), *(Tile(f"kingdom {i + 1}", p.KINGDOMS[i]) for i in range(kingdoms))]
+    title = Value("kingdom", 0, len(words.TITLES), words.TITLES)
+    name = Value("name", 0, len(words.NAMES), words.NAMES)
+    other = ("nobody", *words.TITLES)
+    yes = ("no", "yes")
+    person = (
+        Value("side", 0, kingdoms),
+        Value("look", 0, 13),
+        name,
+        title,
+        Value("folk", 0, 4, words.FOLKS),
+        Value("age", 0, 80),
+        Value("doing", 0, len(OPTIONS), OPTIONS),
+        Value("carries", 0, 4, GOODS),
+        Value("sick", 0, 1, yes),
+        *(Value(part) for part in ("health", "fed", "loyalty")),
+        *(Value(part) for part in ("strong", "clever", "hardy", "swift", "fierce")),
+        *(Value(part) for part in ("farming", "craft", "fighting", "knowledge")),
+    )
+    ruler = (
+        Value("side", 0, kingdoms),
+        title._replace(name="name"),
+        name._replace(name="ruled by"),
+        *(Value(part, 0, 100) for part in ("people", "land", "food", "wood", "stone")),
+        Value("loyalty"),
+        Value("at war with", 0, len(other), other),
+        Value("allied with", 0, len(other), other),
+        Value("wants", 0, 4, words.FOCUS),
+        Value("rations", 0, 3, words.RATIONS),
+        Value("studies", 0, 6, words.TECHNIQUES),
+        Value("insight"),
+        Value("fierce"),
+        *(Value(technique, 0, 1, yes) for technique in words.TECHNIQUES),
+    )
+    sky = (("cloud", p.CLOUD), ("lightning", p.LIGHTNING), ("meteor", p.METEOR), ("blast", p.BLAST))
+    laws = ("hunger", "aging", "wars", "disasters")
     return SceneDescription(
         dimensions=3,
         seconds_per_tick=1 / SECOND,
         low=(0, 0, 0),
-        high=(COLUMNS, ROWS, 1),
+        high=(columns, rows, 1),
         kinds=(
-            Kind("person", (), (Value("kingdom", 0, kingdoms),), None, p.PERSON, side="kingdom"),
+            Kind("person", (), person, None, p.PERSON, look="look", looks=13, side="side"),
+            Kind("ruler", (), ruler, None, p.CROWN, side="side"),
+            Kind("deer", (), (), None, p.DEER),
+            Kind("wolf", (), (), None, p.WOLF),
+            *(Kind(what, (), (), None, drawn) for what, drawn in sky),
         ),
-        numbers=tuple(Value(f"kingdom_{i + 1}", 0, 200) for i in range(kingdoms)),
+        numbers=(
+            *(Value(f"kingdom_{i + 1}", 0, 200) for i in range(kingdoms)),
+            *(Value(law, 0, 1) for law in laws),
+        ),
         seen_from="above",
         layers=(
-            Layer("ground", COLUMNS, ROWS, tuple(Tile(*ground) for ground in GROUND)),
-            Layer("things", COLUMNS, ROWS, tuple(tiles), "things"),
-            Layer("land", COLUMNS, ROWS, tuple(lands), "areas"),
+            Layer("ground", columns, rows, tuple(Tile(*ground) for ground in GROUND)),
+            Layer("things", columns, rows, tuple(tiles), "things"),
+            Layer("land", columns, rows, tuple(lands), "areas"),
+            Layer("fire", columns, rows, (Tile("none"), Tile("fire", pictures=p.FIRE)), "effects"),
         ),
         colors=p.COLORS,
     )

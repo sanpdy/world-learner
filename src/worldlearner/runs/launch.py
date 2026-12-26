@@ -14,7 +14,17 @@ import torch
 from torch import Tensor
 from torch.nn import ModuleDict
 
-from worldlearner.core import DenseEnv, Discrete, EnvSpec, build, complete, find, make, seeds
+from worldlearner.core import (
+    DenseEnv,
+    Discrete,
+    EnvSpec,
+    build,
+    complete,
+    find,
+    limits,
+    make,
+    seeds,
+)
 from worldlearner.learn import (
     PPO,
     ActorCritic,
@@ -87,6 +97,7 @@ def new(
     """
     within = within or Path.cwd()
     training = _completed(config, within)
+    _try_out(training, within)
     settings = dataclasses.asdict(training)
     source, code = _code(training, within)
     return create(root, name, settings, seed=seed, source=source, code=code)
@@ -129,6 +140,16 @@ def _completed(config: Mapping[str, Any], within: Path) -> Training:
     place = training.environment
     settings = complete(find(place.name, within), place.settings)
     return dataclasses.replace(training, environment=dataclasses.replace(place, settings=settings))
+
+
+def _try_out(training: Training, within: Path) -> None:
+    """Build the world and its networks once, so that what is wrong shows before a Run exists."""
+    place = training.environment
+    env = make(place.name, 1, place.settings, within)
+    try:
+        make_policies(env.spec, training.ppo)
+    finally:
+        env.close()
 
 
 def _code(training: Training, within: Path) -> tuple[Path, Path | None]:
@@ -192,7 +213,8 @@ def train(
             raise Damaged(f"{run.id} is a Fork, and the policy it started from is damaged")
         place = training.environment
         env = make(place.name, place.worlds, place.settings, run.code)
-        writer.world(described(env.spec))
+        choices = limits(find(place.name, run.code))
+        writer.world(described(env.spec) | {"limits": choices})
         live = Live(run.folder, scene_of(env))
         try:
             learner = PPO(

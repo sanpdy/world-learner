@@ -4,7 +4,7 @@ Tensors are shaped `[worlds, slots, ...]` on the environment's device. They are 
 until the next `step`; whoever wants to keep one copies it.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple, Protocol, runtime_checkable
 
 import torch
@@ -77,4 +77,33 @@ class HasScripted(Protocol):
 
     def play_as(self, name: str) -> Mapping[str, Tensors]:
         """What this player would do now, in every slot of every world."""
+        ...
+
+
+class Power(NamedTuple):
+    """Something that a person can do to a world that is running, from outside of it."""
+
+    name: str
+    about: str
+    group: str = ""
+    """Powers of the same group are shown together."""
+    brush: float = 0.0
+    """How far around a place it works at first, in metres. Below 0 it needs no place at all."""
+    picture: tuple[str, ...] = ()
+    """Rows of letters, as in the pictures of the scene."""
+
+
+@runtime_checkable
+class Playable(Protocol):
+    """An environment that can go on for as long as somebody watches, and that they can change."""
+
+    @property
+    def powers(self) -> Sequence[Power]: ...
+
+    def wield(self, name: str, world: int, x: float, y: float, size: float) -> None:
+        """Use a power at a place. It shows after the next step."""
+        ...
+
+    def endless(self) -> None:
+        """From now on, no episode ends because its time is up."""
         ...

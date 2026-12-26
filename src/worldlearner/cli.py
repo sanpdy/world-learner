@@ -74,6 +74,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     preview.add_argument("world")
     preview.add_argument("--out", type=Path, required=True)
+    host = command(
+        "host",
+        _host,
+        "What the Studio runs to let a world go on live, until its input ends.",
+        *("seed", "root"),
+    )
+    host.add_argument("world")
+    host.add_argument("--by", default="", metavar="RUN@STEP", help="who lives there")
+    host.add_argument("--settings", default="{}", help="of the world, as JSON")
     train = command("train", _train, "Train a new Run.", "set", "name", "seed", "root")
     train.add_argument("what", help="a world, cartpole, or a .json file with settings")
     train.add_argument(
@@ -184,7 +193,7 @@ def _copy(arguments: argparse.Namespace) -> int:
 def _new(arguments: argparse.Namespace) -> int:
     name = presets.free_name(arguments.world)
     templates.copy(arguments.template, Path(name))
-    print(f"{Path(name, presets.CODE)} is the whole world. Next:")
+    print(f"{Path(name, presets.CODE)} holds the rules. Next:")
     print(f"  wl dev {name}      see it, and edit it while it plays")
     print(f"  wl check {name}    look for mistakes")
     print(f"  wl train {name}    teach its agent")
@@ -215,6 +224,21 @@ def _preview(arguments: argparse.Namespace) -> int:
 
     _use_few_threads()
     preview.watch(arguments.world, Path.cwd(), arguments.root, arguments.out)
+    return 0
+
+
+def _host(arguments: argparse.Namespace) -> int:
+    from worldlearner.runs import session
+
+    _use_few_threads()
+    session.host(
+        arguments.world,
+        Path.cwd(),
+        arguments.root,
+        by=arguments.by,
+        settings=json.loads(arguments.settings),
+        seed=arguments.seed,
+    )
     return 0
 
 

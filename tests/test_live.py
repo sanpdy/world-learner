@@ -83,7 +83,7 @@ def test_nothing_is_drawn_without_a_viewer(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_a_viewer_who_left_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(live, "PATIENCE", 0.0)
+    monkeypatch.setattr(live, "PATIENCE", -60.0)  # whoever asks has left long ago
     drawn: list[int] = []
     monkeypatch.setattr(live.Live, "_watch", lambda _, world: drawn.append(world))  # pyright: ignore
 

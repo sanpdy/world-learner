@@ -1,3 +1,4 @@
+import contextlib
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ import pytest
 pytest.importorskip("starlette")
 pytest.importorskip("gymnasium")
 
+import anyio
 from starlette.testclient import TestClient
 
 from worldlearner.kit import templates
@@ -19,6 +21,7 @@ from worldlearner.runs import Run, Status
 from worldlearner.scene import Replay
 from worldlearner.server import make_app
 from worldlearner.server.previews import Previews
+from worldlearner.server.sessions import Sessions
 
 TOKEN = "a-token"
 HERE = "http://127.0.0.1:8000"
@@ -36,6 +39,31 @@ class Api:
 
     def post(self, path: str, **more: Any) -> Any:
         return self._http.post(path, **more)
+
+
+def test_a_world_is_played_live_and_ends_when_nobody_watches(tmp_path: Path) -> None:
+    templates.copy("runner", tmp_path / "game")
+    api = Api(tmp_path)
+    assert api.post("/api/play", json={"world": "nowhere", "seed": 0}).status_code == 404
+    sessions = Sessions(tmp_path / "runs", tmp_path)
+    first = sessions.start("game", "", {}, 0)
+
+    async def watch(session: str, enough: int) -> bytes:
+        seen = b""
+        async with contextlib.aclosing(sessions.stream(session)) as stream:
+            async for part in stream:
+                seen += part
+                if seen.count(b"TICK") >= enough:
+                    sessions.tell(session, {"do": "speed", "times": 50})
+                    break
+        return seen
+
+    assert anyio.run(watch, first, 3).startswith(b"WLREPLAY")
+    with pytest.raises(LookupError, match="has stopped"):
+        sessions.tell(first, {"do": "go"})
+    # A mistake in the settings reaches whoever wanted to watch.
+    second = sessions.start("game", "", {"rocks": 500}, 0)
+    assert b"FAIL" in (said := anyio.run(watch, second, 1)) and b"rocks can be 1 to 20" in said
 
 
 def _client(root: Path) -> TestClient:

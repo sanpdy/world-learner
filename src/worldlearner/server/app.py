@@ -20,7 +20,13 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -31,6 +37,7 @@ from worldlearner.runs import Run, Status, live, presets
 
 from .jobs import Jobs, Refused
 from .previews import Previews
+from .sessions import Sessions
 
 STATIC = Path(__file__).parent / "static"
 LOCAL = ("127.0.0.1", "localhost")
@@ -90,7 +97,7 @@ def make_app(
     `origins` are other addresses that may use this server, such as one for development.
     """
     within = (within or Path.cwd()).absolute()
-    jobs, previews = Jobs(root, within), Previews(root, within)
+    jobs, previews, sessions = Jobs(root, within), Previews(root, within), Sessions(root, within)
 
     def run_of(request: Request) -> Run:
         run = request.path_params["run"]
@@ -126,6 +133,30 @@ def make_app(
     def preview_replay(request: Request) -> Any:
         path = previews.replay(world_of(request), request.path_params["name"])
         return FileResponse(path, media_type="application/octet-stream")
+
+    def play(request: Request, given: Mapping[str, Any]) -> Any:
+        """Let a world go on live, with the agents of a Checkpoint if `run` names one."""
+        settings, by = given.get("settings", {}), ""
+        if not isinstance(settings, dict):
+            raise ValueError("settings must be an object")
+        world = _need(given, "world", str)
+        if given.get("run"):
+            run, step = _need(given, "run", str), _need(given, "step", int)
+            if run not in {entry.id for entry in runs.entries(root)}:
+                raise LookupError(f"there is no Run {run}")
+            by = f"{run}@{step}"
+        elif world not in presets.worlds(within):
+            raise LookupError(f"there is no world {world}")
+        seed = _need(given, "seed", int)
+        return {"id": sessions.start(world, by, cast("dict[str, Any]", settings), seed)}
+
+    def watch(request: Request) -> Any:
+        stream = sessions.stream(request.path_params["id"])
+        return StreamingResponse(stream, media_type="application/octet-stream")
+
+    def tell(request: Request, given: Mapping[str, Any]) -> Any:
+        sessions.tell(request.path_params["id"], given)
+        return {}
 
     def one(request: Request) -> Any:
         run = run_of(request)
@@ -235,6 +266,9 @@ def make_app(
         Route("/api/worlds", _change(new_world), methods=["POST"]),
         Route("/api/worlds/{world}/preview", _change(preview), methods=["POST"]),
         Route("/api/worlds/{world}/preview/{name}", _answer(preview_replay)),
+        Route("/api/play", _change(play), methods=["POST"]),
+        Route("/api/play/{id}", _answer(watch)),
+        Route("/api/play/{id}", _change(tell), methods=["POST"]),
         Route(one_run, _answer(one)),
         Route(one_run + "/metrics", _answer(metrics)),
         Route(one_run + "/replays/{name}", _answer(replay)),
@@ -350,5 +384,7 @@ def serve(root: Path, *, port: int = 0, browser: bool = True, world: str = "") -
         print(address, flush=True)
         if browser:
             webbrowser.open(address)
-        config = uvicorn.Config(make_app(root, token), log_level="warning")
+        config = uvicorn.Config(
+            make_app(root, token), log_level="warning", timeout_graceful_shutdown=2
+        )
         uvicorn.Server(config).run([listening])

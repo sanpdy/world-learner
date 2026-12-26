@@ -28,11 +28,12 @@ z is the height above the floor.
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Annotated, Literal
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Discrete, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -46,7 +47,12 @@ HEARTS = 3
 LEDGES = ((0.0, 0.0, EDGE + 1), (-3.4, 1.7, 1.4), (3.4, 1.7, 1.4), (0.0, 3.4, 1.4))
 
 
-def make(worlds: int, gravity: float = 25.0, rocks: int = 3, device: str = "cpu") -> "Runner":
+def make(
+    worlds: int,
+    gravity: Annotated[float, Between(1, 100)] = 25.0,
+    rocks: Annotated[int, Between(1, 20)] = 3,
+    device: Literal["auto", "cpu", "cuda"] = "cpu",
+) -> "Runner":
     """Everything after `worlds` appears as a setting in the Studio."""
     return Runner(worlds, gravity, rocks, device)
 

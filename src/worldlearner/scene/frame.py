@@ -40,6 +40,8 @@ class Value(NamedTuple):
     name: str
     low: float = 0.0
     high: float = 1.0
+    options: tuple[str, ...] = ()
+    """What the numbers 0, 1, 2, ... mean, if they stand for words, such as names."""
 
 
 type Picture = tuple[str, ...]
@@ -61,13 +63,22 @@ class Kind:
     """For worlds with layers: how it looks, and then the steps of its walk, if it has any."""
     side: str = ""
     """The value that says which side it belongs to: a tile of the layer that shows areas."""
+    look: str = ""
+    """The value that says which of several looks it has. Each has as many pictures as the others,
+    one after the other in `pictures`."""
+    looks: int = 1
 
     def __post_init__(self) -> None:
         if self.color not in (None, *get_args(Color)):
             known = ", ".join(get_args(Color))
             raise ValueError(f"{self.name} cannot be {self.color!r}. The colors are {known}")
-        if self.side and self.side not in {value.name for value in self.values}:
-            raise ValueError(f"{self.name}: side names {self.side}, which is not one of its values")
+        for what, value in (("side", self.side), ("look", self.look)):
+            if value and value not in {value.name for value in self.values}:
+                raise ValueError(
+                    f"{self.name}: {what} names {value}, which is not one of its values"
+                )
+        if self.looks < 1 or len(self.pictures) % self.looks:
+            raise ValueError(f"{self.name}: {len(self.pictures)} pictures for {self.looks} looks")
 
 
 class Tile(NamedTuple):
@@ -91,8 +102,9 @@ class Layer:
     columns: int
     rows: int
     tiles: tuple[Tile, ...]
-    look: Literal["ground", "things", "areas"] = "ground"
-    """The ground itself, things that stand on it, or who owns it, shown by borders."""
+    look: Literal["ground", "things", "areas", "effects"] = "ground"
+    """The ground itself, things that stand on it, who owns it, shown by borders, or things that
+    move all the time, such as fire, whose pictures follow one another."""
 
     def __post_init__(self) -> None:
         if not 0 < len(self.tiles) <= 256:
@@ -157,7 +169,8 @@ class SceneDescription:
     @classmethod
     def from_json(cls, given: Mapping[str, Any]) -> "SceneDescription":
         def values(rows: Sequence[Sequence[Any]]) -> tuple[Value, ...]:
-            return tuple(Value(*row) for row in rows)
+            made = (Value(*row) for row in rows)
+            return tuple(value._replace(options=tuple(value.options)) for value in made)
 
         kinds: list[Kind] = []
         for kind in given["kinds"]:
@@ -172,6 +185,8 @@ class SceneDescription:
                     kind.get("color"),
                     _pictures(kind.get("pictures", ())),
                     kind.get("side", ""),
+                    kind.get("look", ""),
+                    kind.get("looks", 1),
                 )
             )
         layers = tuple(

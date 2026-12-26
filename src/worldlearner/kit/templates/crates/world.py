@@ -24,11 +24,12 @@ of the board is one number: row times size plus column. Write rules for all leve
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Annotated, Literal
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Discrete, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -40,12 +41,12 @@ BACKWARDS = 300  # how many moves away from the solution the first level is made
 
 def make(
     worlds: int,
-    size: int = 7,
-    crates: int = 2,
-    walls: float = 0.12,
-    moves: int = 60,
-    collection: int = 0,
-    device: str = "auto",
+    size: Annotated[int, Between(4, 12)] = 7,
+    crates: Annotated[int, Between(1, 6)] = 2,
+    walls: Annotated[float, Between(0, 0.3)] = 0.12,
+    moves: Annotated[int, Between(1, 1000)] = 60,
+    collection: Annotated[int, Between(0, 1000000)] = 0,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
 ) -> "Crates":
     """Everything after `worlds` appears as a setting in the Studio.
 
@@ -80,8 +81,6 @@ class Crates(TickWorld[State]):
         collection: int,
         device: str,
     ) -> None:
-        if not (4 <= size <= 12 and 1 <= crates <= 6 and 0 <= walls <= 0.3):
-            raise ValueError("size can be 4 to 12, crates 1 to 6, and walls 0 to 0.3")
         self.size, self.crates = size, crates
         player = GroupSpec(
             slots=1,

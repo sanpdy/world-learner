@@ -28,12 +28,12 @@ row for each of the two fighters. `other(x)` swaps them. Write rules for all fig
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Annotated, Literal, NamedTuple
 
 import torch
 from torch import Tensor
 
-from worldlearner.core import Discrete, Field, GroupSpec, Tensors
+from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
 from worldlearner.scene import Kind, SceneDescription, Shape, Value
 
@@ -86,7 +86,12 @@ CLASH = 170
 HEALTH, STAMINA = 100, 100
 
 
-def make(worlds: int, seconds: int = 30, reaction: int = 5, device: str = "auto") -> "Duel":
+def make(
+    worlds: int,
+    seconds: Annotated[int, Between(1, 600)] = 30,
+    reaction: Annotated[int, Between(0, 20)] = 5,
+    device: Literal["auto", "cpu", "cuda"] = "auto",
+) -> "Duel":
     """Everything after `worlds` appears as a setting in the Studio.
 
     `reaction` is how many ticks late a fighter sees what the other one does.

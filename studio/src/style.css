@@ -179,3 +179,38 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
   :root { --left: 0px !important; --right: 240px; }
   .left, .find, .at { display: none; }
 }
+
+.setting em { font-style: normal; color: var(--red2); }
+.setting [aria-invalid="true"] { border-color: var(--red2); }
+.problems summary { cursor: pointer; color: var(--dim); }
+
+.columns.live { grid-template-columns: minmax(430px, 1.35fr) minmax(320px, 1.1fr) minmax(220px, 0.8fr); height: 100%; }
+.columns.live > div { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--p3) transparent; }
+.columns.live h2 { position: sticky; top: 0; background: var(--p); z-index: 1; }
+.tools { padding: 0 10px; }
+.groups { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.groups fieldset { border: 0; margin: 0; padding: 0; display: flex; gap: 2px; }
+.groups legend { padding: 0; font-size: 11px; color: var(--faint); }
+.tool { display: grid; grid-template-rows: 26px 14px; place-items: center; width: 49px; height: 46px; padding: 2px 0; border: 1px solid transparent; }
+.tool span { font-size: 10px; color: var(--dim); max-width: 50px; overflow: hidden; text-overflow: ellipsis; }
+.tool:hover { background: var(--p3); }
+.tool[aria-pressed="true"] { background: var(--sel); border-color: var(--red2); }
+.tool[aria-pressed="true"] span { color: var(--tx); }
+.brush { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 26px; margin-bottom: 4px; color: var(--dim); }
+.brush b { color: var(--tx); text-transform: capitalize; }
+.brush label { display: flex; align-items: center; gap: 6px; }
+.brush output { width: 24px; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; background: var(--faint); }
+.sides { width: 100%; border-collapse: collapse; }
+.sides th, .sides td { height: 22px; padding: 0 6px; font-weight: 400; text-align: end; white-space: nowrap; }
+.sides thead th { color: var(--faint); font-size: 11px; }
+.sides tbody th { text-align: start; padding-left: 10px; }
+.sides tbody tr { cursor: pointer; }
+.sides tbody tr:hover { background: var(--p2); }
+.sides tbody tr[aria-selected="true"] { background: var(--sel); }
+.about h2 button { padding: 0 6px; }
+.about .kv span:last-child { text-transform: none; }
+.told { display: flex; gap: 10px; padding: 2px 10px 2px 0; }
+.told small { width: 38px; flex: none; text-align: end; }
+.told[data-what="war"] span, .told[data-what="fell"] span, .told[data-what="revolt"] span { color: #e58a9b; }
+.told[data-what="learned"] span, .told[data-what="founded"] span { color: var(--gold); }

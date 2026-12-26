@@ -144,13 +144,39 @@ try {
     await page.getByLabel("start from").selectOption(template);
     await button("Make it").click();
     await page.getByText(new RegExp(`my_${template} as it is now, played (at random|by its own)`)).waitFor({ timeout: 60_000 });
-    // The largest world takes the longest.
+    // The largest world takes the longest, so its episodes are made shorter.
+    if (template === "realm") await page.getByLabel("minutes", { exact: true }).fill("1");
     await page.getByText(/No problems found/).waitFor({ timeout: 300_000 });
     await page.waitForTimeout(500);
     await picture(`12-${template}`);
     await page.evaluate("document.activeElement.blur()");
     say(`the template ${template} plays`);
   }
+
+  // A world that goes on, and that can be changed.
+  await page.locator("header select").selectOption({ label: "my_realm" });
+  await page.getByText(/my_realm as it is now/).waitFor({ timeout: 60_000 });
+  await page.getByLabel("kingdoms", { exact: true }).fill("40");
+  await page.getByRole("alert").filter({ hasText: "1 to 12" }).waitFor();
+  must(await button("Start Run").isDisabled(), "what the world does not allow cannot be started");
+  await page.getByLabel("kingdoms", { exact: true }).fill("4");
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "Play" }).click();
+  await button("Play live").click();
+  await button("meteor", true).waitFor({ timeout: 60_000 });
+  await page.locator(".sides tbody tr").first().click();
+  await page.getByLabel("Selected").getByText("ruled by").waitFor();
+  const map = await page.locator(".stage canvas").boundingBox();
+  await button("meteor", true).click();
+  await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);
+  await button("wars", true).click();
+  await page.locator('.tool[aria-label="wars"][aria-pressed="false"]').waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(500);
+  await picture("12-live");
+  await button("End this world").click();
+  await button("Play live").waitFor();
+  await page.keyboard.press("1");
+  say("a world goes on live and can be changed");
 
   // Two that learned nothing yet are enough to see that everything about opponents works.
   await page.locator("label", { has: page.getByText("world", { exact: true }) }).locator("select").selectOption("my_duel");

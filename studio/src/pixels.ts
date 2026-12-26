@@ -120,6 +120,8 @@ export class PixelMap {
   private readonly still: Sprites;
   private readonly moving: Sprites;
   private cells: Uint8Array | null = null;
+  /** Fire and the like, which moves although nobody does. */
+  private effects: { x: number; y: number; drawn: Picture[] }[] = [];
 
   constructor(private readonly scene: Scene, room: number) {
     const layers = scene.layers!;
@@ -140,7 +142,8 @@ export class PixelMap {
     this.ground.position.set(scene.low[0] + wide / 2, scene.low[1] + deep / 2, scene.low[2]);
     const things = layers.filter(({ look }) => look === "things").reduce((sum, layer) => sum + layer.columns * layer.rows, 0);
     this.still = new Sprites(this.sheet, things, this.pixel);
-    this.moving = new Sprites(this.sheet, room, this.pixel);
+    const effects = layers.some(({ look }) => look === "effects") ? 4000 : 0;
+    this.moving = new Sprites(this.sheet, room + effects, this.pixel);
     this.group.add(this.ground, this.still.mesh, this.moving.mesh);
   }
 
@@ -157,16 +160,22 @@ export class PixelMap {
   begin(cells: Uint8Array, time: number) {
     this.ground.material.uniforms.time!.value = time;
     this.moving.begin();
-    if (cells === this.cells) return;
-    this.draw(cells);
+    if (cells !== this.cells) this.draw(cells);
     this.cells = cells;
+    const beat = Math.floor(performance.now() / 110);
+    for (const { x, y, drawn } of this.effects) {
+      const picture = drawn[(beat + Math.floor(chance(x, y, 7) * 97)) % drawn.length]!;
+      this.moving.add(this.sheet.find(picture), x, y, this.depth(y) + 5e-3, undefined, chance(x, beat) > 0.5);
+    }
   }
 
   /** Somebody of a kind with pictures. `step` counts up while they walk. */
-  add(kind: number, x: number, y: number, side: number, step: number, mirror: boolean) {
-    const pictures = this.scene.kinds[kind]!.pictures!;
+  add(kind: number, x: number, y: number, z: number, side: number, look: number, step: number, mirror: boolean) {
+    const { pictures: all, looks = 1 } = this.scene.kinds[kind]!;
+    const each = all!.length / looks;
+    const pictures = all!.slice(look * each, (look + 1) * each);
     const walk = pictures.length > 1 && step >= 0 ? 1 + (Math.floor(step) % (pictures.length - 1)) : 0;
-    this.moving.add(this.sheet.find(pictures[walk]!), x, y, this.depth(y) + 1e-3, this.sides[side], mirror);
+    this.moving.add(this.sheet.find(pictures[walk]!), x, y, this.depth(y) + 1e-3 + z, this.sides[side], mirror);
   }
 
   end() {
@@ -200,6 +209,18 @@ export class PixelMap {
     stale.forEach((is, i) => is && this.square(cells, i % columns, Math.floor(i / columns)));
     this.texture.needsUpdate = true;
     if (things) this.stand(cells);
+    let from = 0;
+    this.effects = [];
+    for (const layer of this.scene.layers!) {
+      const count = layer.columns * layer.rows;
+      if (layer.look === "effects")
+        for (let i = 0; i < count; i++) {
+          const drawn = layer.tiles[cells[from + i]!]![3];
+          const cell = this.pixel * SIZE;
+          if (drawn.length) this.effects.push({ x: this.scene.low[0] + ((i % columns) + 0.5) * cell, y: this.scene.low[1] + (Math.floor(i / columns) + 0.05) * cell, drawn });
+        }
+      from += count;
+    }
   }
 
   /** The pixels of the ground in one square. */
@@ -245,7 +266,7 @@ export class PixelMap {
           } else if (layer.look === "things") {
             // A small shadow, to the lower right.
             if ((mine[3][0]?.length ?? 0) > 6 && q < 3 && p > 1 && (q < 2 || p > 3)) shown = shown.map((part) => part * 0.78) as Color;
-          } else if (mine[1]) {
+          } else if (layer.look === "areas" && mine[1]) {
             const own = color(mine[1]);
             const other = (u: number, v: number) => at(layer, start, u, v) !== mine;
             const edge = (far === 0 && other(x + across, y)) || (off === 0 && other(x, y + down));
@@ -291,7 +312,7 @@ class Sprites {
   private readonly mirror: T.InstancedBufferAttribute;
   private count = 0;
 
-  constructor(sheet: Sheet, room: number, pixel: number) {
+  constructor(sheet: Sheet, private readonly room: number, pixel: number) {
     const plane = new T.PlaneGeometry(1, 1).translate(0, 0.5, 0);
     const shape = new T.InstancedBufferGeometry();
     shape.index = plane.index;
@@ -316,6 +337,7 @@ class Sprites {
   }
 
   add(drawn: Drawn, x: number, y: number, z: number, side: Color | undefined, mirror: boolean) {
+    if (this.count >= this.room) return;
     const i = this.count++;
     this.place.setXYZ(i, x, y, z);
     this.part.setXYZW(i, drawn.x, drawn.y, drawn.width, drawn.height);

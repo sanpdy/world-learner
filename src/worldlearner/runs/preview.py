@@ -23,6 +23,7 @@ from worldlearner.core import (
     complete,
     find,
     forget,
+    limits,
     make,
     seeds,
 )
@@ -240,6 +241,7 @@ def watch(name: str, within: Path, root: Path, out: Path) -> None:
         replay = out / f"{number:06d}-{os.getpid()}.wlreplay"
         try:
             state["defaults"] = saved_settings(name, within)
+            state["limits"] = limits(find(name, within))
             settings = complete(find(name, within), {**state["defaults"], **state["asked"]})
             state |= show(name, within, root, settings, replay)
             files.write_json(out / STATE, state | {"checked": False})

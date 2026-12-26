@@ -29,7 +29,7 @@ rules for all games together: `torch.where(condition, a, b)`, not `if`. Random n
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 import torch
 from torch import Tensor
@@ -59,7 +59,9 @@ WAYS = {
 }
 
 
-def make(worlds: int, shuffled: bool = True, device: str = "auto") -> "MiniChess":
+def make(
+    worlds: int, shuffled: bool = True, device: Literal["auto", "cpu", "cuda"] = "auto"
+) -> "MiniChess":
     """Everything after `worlds` appears as a setting in the Studio.
 
     With `shuffled`, the pieces of the back row stand in a different order in every game.
