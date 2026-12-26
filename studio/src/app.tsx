@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { firstWorld, get, post, type Config, type Detail, type Entry, type Json, type Preview, type Status, type World } from "./api";
 import { Chart, type Line } from "./chart";
 import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
@@ -259,6 +259,12 @@ export function App() {
   const running = run?.status === "running";
   const resumable = run && ["stopped", "failed", "interrupted"].includes(run.status);
   const frame = useRef<Frame | null>(null);
+  const before = useRef(replay);
+  if (before.current !== replay) {
+    // A frame of another scene cannot be described with this one.
+    if (JSON.stringify(before.current?.scene) !== JSON.stringify(replay?.scene)) frame.current = null;
+    before.current = replay;
+  }
   const jump = (by: number) => {
     if (inside) {
       setPlaying(false);
@@ -651,7 +657,8 @@ function Stage(props: {
   const onNext = useRef(props.onNext);
   onNext.current = props.onNext;
 
-  useEffect(() => {
+  // All of this happens together with the page. Later, a picture could be drawn in between, of the replay before.
+  useLayoutEffect(() => {
     const viewport = new Viewport(canvas.current!);
     let written = 0;
     view.current = viewport;
@@ -659,7 +666,8 @@ function Stage(props: {
     viewport.onPick = (entity) => doing.current.onPick(entity);
     viewport.onTrouble = (text) => doing.current.onTrouble(text);
     viewport.onUse = (x, y) => doing.current.onUse(x, y);
-    viewport.onDraw = (shown, cost) => {
+    viewport.onDraw = (shown, cost, drawn) => {
+      if (drawn !== now.current) return; // the page is already at the next replay, whose scene does not fit this frame
       frame.current = shown;
       if (seek.current && shown) seek.current.value = String(shown.tick);
       if (bars.current) drawBars(bars.current, now.current, shown);
@@ -678,17 +686,17 @@ function Stage(props: {
       view.current = null;
     };
   }, [view, frame, setPlaying]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     view.current?.show(replay);
     if (playingNow.current) view.current?.play(true); // it had come to its end
   }, [replay, view]);
-  useEffect(() => view.current?.play(props.playing), [props.playing, view]);
-  useEffect(() => {
+  useLayoutEffect(() => view.current?.play(props.playing), [props.playing, view]);
+  useLayoutEffect(() => {
     if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow });
     view.current?.wake();
   }, [props.speed, props.loop, props.follow, view]);
-  useEffect(() => view.current?.drawFlat(props.flat), [props.flat, view]);
-  useEffect(() => view.current?.dress(props.wardrobe), [props.wardrobe, view]);
+  useLayoutEffect(() => view.current?.drawFlat(props.flat), [props.flat, view]);
+  useLayoutEffect(() => view.current?.dress(props.wardrobe), [props.wardrobe, view]);
 
   return (
     <section className="stage" aria-label="Viewport">

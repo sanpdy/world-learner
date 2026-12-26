@@ -177,14 +177,14 @@ function title(scene: Scene, row: Row): string {
 /** Everything about one body: words, numbers, and shares as bars. */
 export function About({ replay, frame, entity, onClose }: { replay: Replay; frame: Frame | null; entity: number; onClose: () => void }) {
   const at = frame ? frame.entity.indexOf(entity) : -1;
-  const kept = useRef<Row | null>(null);
+  const kept = useRef<(Row & { scene: Replay["scene"] }) | null>(null);
   if (frame && at >= 0) {
     const kind = frame.kind[at]!;
-    kept.current = { entity, kind, values: Array.from(frame.values.subarray(at * replay.width, at * replay.width + replay.scene.kinds[kind]!.values.length)) };
+    kept.current = { scene: replay.scene, entity, kind, values: Array.from(frame.values.subarray(at * replay.width, at * replay.width + replay.scene.kinds[kind]!.values.length)) };
   } else if (kept.current?.entity !== entity) kept.current = null;
   const row = kept.current;
   if (!row) return null;
-  const { scene } = replay;
+  const { scene } = row;
   const hidden = HIDDEN(scene, row.kind);
   const all = scene.kinds[row.kind]!.values.map((value, i) => ({ value, now: row.values[i]! })).filter(({ value: [name] }) => !hidden.includes(name) && name !== "name");
   const share = ({ value: [, low, high, options] }: (typeof all)[number]) => low === 0 && high === 1 && !options?.length;

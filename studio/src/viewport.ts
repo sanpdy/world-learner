@@ -133,8 +133,8 @@ export class Viewport {
   loop = true;
   /** Move along with the agent, in the scenes that name one. */
   follow = true;
-  /** Called after each drawing, with the frame that is shown and how long drawing took. */
-  onDraw: (frame: Frame | null, milliseconds: number) => void = () => {};
+  /** Called after each drawing, with the frame that is shown, how long drawing took, and what it is a frame of. */
+  onDraw: (frame: Frame | null, milliseconds: number, replay: Replay | null) => void = () => {};
   /** Called when the end is reached and `loop` is off. */
   onEnd: () => void = () => {};
 
@@ -651,7 +651,7 @@ export class Viewport {
     }
     if (this.land) this.shine();
     this.renderer.render(this.stage, this.camera);
-    this.onDraw(shown, performance.now() - began);
+    this.onDraw(shown, performance.now() - began, this.replay);
     const goes = (this.playing || (!!this.replay?.live && !!this.map)) && !!this.replay;
     if (goes && this.request === 0) this.wake();
     this.keepUp(now, goes);

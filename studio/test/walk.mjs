@@ -46,6 +46,14 @@ const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] })
   throw error;
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 860 } });
+// Lets the page be late, as it is on a busy computer: pictures are drawn before the rest of the page follows.
+await page.addInitScript(() => {
+  const post = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (...all) {
+    if (window.late) setTimeout(() => post.apply(this, all), window.late);
+    else post.apply(this, all);
+  };
+});
 const problems = [];
 const landscape = [];
 page.on("response", (answer) => /my_realm\/models\/house/.test(answer.url()) && landscape.push(answer.url()));
@@ -73,11 +81,11 @@ try {
   const early = await step();
   await page.waitForFunction((early) => Number(document.querySelector(".at").textContent.replace(/\D/g, "")) > early, early);
   say("it can be watched while it learns");
-  await page.waitForFunction(() => document.querySelectorAll(".track s").length > 3, null, { timeout: 60_000 });
+  await page.waitForFunction(() => document.querySelectorAll(".track s").length > 3, null, { timeout: 180_000 });
   await picture("2-train");
-  await page.locator("footer", { hasText: "finished at step" }).waitFor({ timeout: 90_000 });
+  await page.locator("footer", { hasText: "finished at step" }).waitFor({ timeout: 180_000 });
   await page.locator(".at", { hasText: "Checkpoint 60," }).waitFor();
-  say("training finished");
+  must((await button("Pause", true).count()) === 1, "training finished, and it goes on playing");
 
   await page.keyboard.press("[");
   await page.locator(".at", { hasText: "Checkpoint 50," }).waitFor();
@@ -270,6 +278,14 @@ try {
   say("agents play against others and are rated");
 
   const world = page.locator("header select");
+  await page.keyboard.press("1");
+  await page.evaluate(() => (window.late = 60));
+  for (const name of ["my_duel", "my_village", "my_walker", "my_duel", "my_village", "my_walker", "my_duel", "my_village"]) {
+    await world.selectOption({ label: name });
+    await page.getByText(`${name} as it is now, played`).waitFor({ timeout: 60_000 });
+  }
+  await page.evaluate(() => (window.late = 0));
+  must(!problems.some((text) => /undefined/.test(text)), `worlds are switched while the page is late ${problems.join("\n")}`);
   await world.selectOption({ label: "All worlds" });
   await page.locator(".left h3", { hasText: "my_duel" }).waitFor();
   await picture("14-all-worlds");
