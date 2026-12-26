@@ -17,6 +17,8 @@ export interface Wardrobe {
 const COVERED = "-";
 /** Materials with such a name take the color of whoever they belong to. */
 const SIDE = /^side/i;
+/** Materials with such a name shine in the dark: windows, lanterns and flames. */
+const GLOW = /^glow/i;
 /** Poses of a clip that are worked out in advance. */
 const POSES = 32;
 /** Clips of a model that are read, besides walking and standing. */
@@ -175,6 +177,8 @@ export interface Stance {
   y: number;
   /** The color of its side, if that is not the same for the whole kind. */
   tint?: T.Color | undefined;
+  /** Colors all of it, such as somebody who is sick. */
+  shade?: T.Color | undefined;
   /** What it is doing, which is played if the model has a clip with that name. */
   act?: string | undefined;
   /** Where it looks while it does not walk, in radians, if that is known. */
@@ -188,7 +192,7 @@ interface Dressed {
   scale: number;
   /** One piece of a model, which only moves as its body does. */
   stiff: boolean;
-  meshes: { mesh: T.InstancedMesh; node: number; side: boolean }[];
+  meshes: { mesh: T.InstancedMesh; node: number; side: boolean; glow: boolean }[];
   copies: Map<number, { root: T.Object3D; walk?: T.AnimationAction; idle?: T.AnimationAction; mixer: T.AnimationMixer; acts: Map<string, T.AnimationAction> }>;
   spare: Dressed["copies"] extends Map<number, infer Copy> ? Copy[] : never;
   used: number;
@@ -258,6 +262,30 @@ export class Models {
     return { owned: dressed.meshes.some(({ side }) => side), square: Math.abs(x - 1) < 0.03 && Math.abs(y - 1) < 0.03 };
   }
 
+  /** Where a model has an empty node with this name, seen from where the model stands. */
+  spots(kind: number, name: string): T.Vector3[] {
+    const dressed = this.worn.get(kind);
+    if (!dressed) return [];
+    const { names, rest } = dressed.model;
+    return names.flatMap((own, i) => (own.toLowerCase().startsWith(name) ? [new T.Vector3().setFromMatrixPosition(M.fromArray(rest, i * 16)).applyMatrix4(dressed.base)] : []));
+  }
+
+  /** Whether a part of a model shines in the dark. */
+  glows(kind: number): boolean {
+    return !!this.worn.get(kind)?.meshes.some(({ glow }) => glow);
+  }
+
+  /** Whether a model has a clip for something that is done. */
+  can(kind: number, act: string): boolean {
+    const model = this.worn.get(kind)?.model;
+    return !!(model?.acts.has(act) || model?.skinned?.acts.has(act));
+  }
+
+  /** Let everything shine that does so in the dark, from 0 to 1. */
+  dim(dark: number) {
+    for (const { meshes } of this.worn.values()) for (const { mesh, glow } of meshes) if (glow) (mesh.material as T.MeshStandardMaterial).emissiveIntensity = 1.35 * dark;
+  }
+
   has(kind: number): boolean {
     return this.worn.has(kind) || this.covered.has(kind);
   }
@@ -280,10 +308,11 @@ export class Models {
     for (const { node, geometry, material } of model.pieces) {
       if (!within[node]) continue;
       const mesh = new T.InstancedMesh(geometry, tinted(material, color), room);
-      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.castShadow = !material.transparent; // such as water
+      mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.count = 0;
-      dressed.meshes.push({ mesh, node, side: SIDE.test(material.name) });
+      dressed.meshes.push({ mesh, node, side: SIDE.test(material.name), glow: GLOW.test(material.name) });
       this.group.add(mesh);
     }
   }
@@ -346,7 +375,9 @@ export class Models {
         }
       }
       mesh.setMatrixAt(i, M2.premultiply(M));
-      if (side && body.tint) mesh.setColorAt(i, body.tint);
+      const own = side ? body.tint : undefined;
+      if (body.shade) mesh.setColorAt(i, own ? SHADE.copy(own).multiply(body.shade) : body.shade);
+      else if (own || mesh.instanceColor) mesh.setColorAt(i, own ?? WHITE);
     }
     return true;
   }
@@ -389,7 +420,8 @@ export class Models {
         mesh.setColorAt(0, WHITE);
         mesh.instanceColor!.array.set(old.instanceColor.array);
       }
-      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.castShadow = old.castShadow;
+      mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.group.remove(old);
       old.dispose();
@@ -525,10 +557,20 @@ function pieceOf(model: Model, part: string, claimed: Set<string>): boolean[] {
 function tinted(material: T.Material, color: string): T.Material {
   const own = material.clone();
   if (SIDE.test(material.name)) (own as T.MeshStandardMaterial).color.set(color);
+  if (GLOW.test(material.name)) {
+    const shining = own as T.MeshStandardMaterial;
+    shining.emissive?.set("#ffffff");
+    shining.emissiveIntensity = 0.45;
+    // It shines in its own color, which is that of its corners.
+    shining.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= diffuseColor.rgb;");
+    };
+  }
   return own;
 }
 
 const LAYERS: [Clip, number, number][] = [];
 const WHITE = new T.Color(1, 1, 1);
+const SHADE = new T.Color();
 const M = new T.Matrix4();
 const M2 = new T.Matrix4();

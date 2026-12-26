@@ -2,6 +2,7 @@
  * it, and models for what stands and walks there. Without a model, its picture stands up instead. */
 
 import * as T from "three";
+import { BLAZE, LAMP, Life } from "./life";
 import { mapped, Models, type Stance, type Wardrobe, type Worn } from "./models";
 import { chance, color, Sheet, SIZE, Sprites, type Color } from "./pixels";
 import type { Layer, Picture, Scene } from "./replay";
@@ -42,6 +43,10 @@ export class Land {
   private readonly walking: Sprites;
   private readonly sides: Color[];
   private readonly tints: T.Color[];
+  private readonly life: Life;
+  private chimneys: T.Vector3[] = [];
+  private lamps: T.Vector3[] = [];
+  private time = 0;
   private cells: Uint8Array | null = null;
   private fires: { x: number; y: number; name: string; drawn: Picture[] }[] = [];
   private readonly stance: Stance = { entity: 0, matrix: new T.Matrix4(), rotation: new T.Quaternion(), position: new T.Vector3(), x: 0, y: 0 };
@@ -130,6 +135,8 @@ export class Land {
     this.walking = new Sprites(this.sheet, room + 4000, this.cell / SIZE, true);
     for (const one of [this.ground, this.bed, this.water, this.borders]) one.frustumCulled = false;
     this.group.add(this.bed, this.ground, this.borders, this.water, this.standing.mesh, this.walking.mesh, still.group, moving.group);
+    this.life = new Life(new T.Vector3(...middle, scene.low[2]), this.columns * this.cell, this.rows * this.cell, this.cell);
+    this.group.add(this.life.group);
   }
 
   dispose() {
@@ -141,6 +148,7 @@ export class Land {
     this.sheet.texture.dispose();
     this.standing.dispose();
     this.walking.dispose();
+    this.life.dispose();
     this.still.dispose();
     this.moving.dispose();
   }
@@ -173,17 +181,27 @@ export class Land {
     return found;
   }
 
-  /** Show the land as it is in this frame, and start again with those who move. `time` in seconds. */
-  begin(cells: Uint8Array, time: number) {
+  /** Show the land as it is in this frame, and start again with those who move. `time` in
+   * seconds, and `dark` from 0 by day to 1 at night. */
+  begin(cells: Uint8Array, time: number, dark: number) {
     if (cells !== this.cells) this.draw(cells);
     this.cells = cells;
     this.water.material.map!.offset.set((time * 0.012) % 1, (time * 0.007) % 1);
     this.moving.begin(time);
     this.walking.begin();
+    const { life, cell } = this;
+    this.time = time;
+    this.still.dim(dark);
+    this.moving.dim(0.25 + 0.75 * dark);
+    life.begin();
+    life.fly(time, dark);
+    life.smoke(this.chimneys, time);
+    for (const { x, y, z } of this.lamps) life.shine(x, y, z + 0.16 * cell, 3.9 * cell, LAMP, 0.7 * dark);
     const now = performance.now() / 1000;
     for (const { x, y, name, drawn } of this.fires) {
       const phase = chance(Math.round(x * 8), Math.round(y * 8), 7);
       const z = this.heightAt(x, y);
+      life.shine(x, y, z + 0.2 * cell, 5 * cell, BLAZE, (0.2 + 0.6 * dark) * (0.85 + 0.15 * Math.sin(now * 9 + phase * 60)));
       if (this.rowsOf.get(name)?.length) {
         const high = 0.95 + 0.22 * Math.sin(now * 11 + phase * 40) + 0.1 * Math.sin(now * 23 + phase * 90);
         this.model(this.moving, name, 0, x, y, z, phase * 6.28, undefined, high);
@@ -192,7 +210,7 @@ export class Land {
   }
 
   /** Somebody of a kind with pictures. `vx` and `vy` say how fast they go. */
-  add(kind: number, entity: number, at: T.Vector3, side: number, look: number, vx: number, vy: number, act?: string, toward?: number) {
+  add(kind: number, entity: number, at: T.Vector3, side: number, look: number, vx: number, vy: number, act?: string, toward?: number, sick = false) {
     const { name, pictures: all, looks = 1 } = this.scene.kinds[kind]!;
     const each = all!.length / looks;
     const picture = all![look * each]!;
@@ -213,12 +231,16 @@ export class Land {
     stance.rotation.identity();
     stance.matrix.compose(stance.position, stance.rotation, S.setScalar(size));
     [stance.x, stance.y, stance.tint] = [carried ? vx * 1e-3 : vx, carried ? vy * 1e-3 : vy, this.tints[side]];
-    [stance.act, stance.toward] = [swims ? undefined : act, toward];
-    this.moving.add(found[entity % found.length]!, stance);
-    [stance.act, stance.toward] = [undefined, undefined];
+    const model = found[entity % found.length]!;
+    if (sick && act !== "fight" && this.moving.can(model, "sick")) act = "sick";
+    [stance.act, stance.toward, stance.shade] = [swims ? undefined : act, toward, sick ? SICK : undefined];
+    this.moving.add(model, stance);
+    [stance.act, stance.toward, stance.shade] = [undefined, undefined, undefined];
+    if (sick) this.life.bubbles(entity, stance.position.x, stance.position.y, stance.position.z + size * extent([picture])[1] * this.cell, this.time);
   }
 
   end() {
+    this.life.end();
     this.moving.end();
     this.walking.end();
   }
@@ -361,6 +383,7 @@ export class Land {
     const areas = this.find("areas");
     this.still.begin(0);
     this.standing.begin();
+    [this.chimneys, this.lamps] = [[], []];
     for (const { layer, start } of this.layers) {
       if (layer.look !== "things") continue;
       for (let i = 0; i < columns * this.rows; i++) {
@@ -381,7 +404,10 @@ export class Land {
         const { owned, square } = this.still.about(found[row]!);
         // Houses look at the viewer or sideways, fields fit to each other, and all else is turned anyhow.
         const turn = owned ? (Math.floor(luck * 3) - 2) * (Math.PI / 2) : square ? 0 : luck * 2 * Math.PI;
-        this.model(this.still, name, row, x, y, this.heightAt(x, y), turn, this.tints[side]);
+        const z = this.heightAt(x, y);
+        this.model(this.still, name, row, x, y, z, turn, this.tints[side]);
+        for (const spot of this.still.spots(found[row]!, "smoke")) this.chimneys.push(spot.applyAxisAngle(UP, turn).add(OFF.set(x, y, z)));
+        if (this.still.glows(found[row]!)) this.lamps.push(new T.Vector3(x, y, z));
       }
     }
     this.still.end();
@@ -430,5 +456,7 @@ function ripples(): T.Texture {
 
 const UP = new T.Vector3(0, 0, 1);
 const S = new T.Vector3();
+const OFF = new T.Vector3();
+const SICK = new T.Color("#9cc46a");
 const SHADE = new T.Color();
 const OTHER = new T.Color();

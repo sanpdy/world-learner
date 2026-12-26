@@ -59,6 +59,7 @@ export function App() {
   const [follow, setFollow] = useKept("follow", true);
   const [flat, setFlat] = useKept("flat", false);
   const [models, setModels] = useKept("models", true);
+  const [days, setDays] = useKept("days", true);
   const [panels, setPanels] = useKept("panels", { left: true, right: true, lower: true });
   const [window_, setWindow] = useState<"palette" | "keys" | "world" | "assist" | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
@@ -307,6 +308,7 @@ export function App() {
     { menu: "View", label: "Follow the agent", keys: "L", checked: follow, apart: true, run: () => setFollow(!follow) },
     { menu: "View", label: "Flat drawing", keys: "D", checked: flat, run: () => setFlat(!flat) },
     { menu: "View", label: "3D models", keys: "M", checked: models, run: () => setModels(!models) },
+    { menu: "View", label: "Day and night on maps", keys: "T", checked: days, run: () => setDays(!days) },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: "Play this world live", keys: "P", enabled: !session && !busy && !!current && !(selected && !run) && (!!run?.checkpoints.length || !!worlds[current]?.folder), run: () => (setMode("Play"), void playLive(run?.checkpoints.length ? "learned" : "scripted")) },
     { menu: "Playback", label: "End the live world", enabled: !!session, run: end },
@@ -378,7 +380,7 @@ export function App() {
           onNext={live && !inside ? next : undefined}
           loop={loop && !live}
           speed={live ? live.pace * speed : speed}
-          {...{ playing, follow, flat, setPlaying, view, frame, wardrobe }}
+          {...{ playing, follow, flat, days, setPlaying, view, frame, wardrobe }}
           onTrouble={(text) => setNotice({ text, bad: true })}
         />
         {panels.right &&
@@ -633,6 +635,7 @@ function Stage(props: {
   loop: boolean;
   follow: boolean;
   flat: boolean;
+  days: boolean;
   wardrobe: Wardrobe | null;
   onTrouble: (text: string) => void;
   /** What to do at the end, instead of stopping there. */
@@ -692,9 +695,9 @@ function Stage(props: {
   }, [replay, view]);
   useLayoutEffect(() => view.current?.play(props.playing), [props.playing, view]);
   useLayoutEffect(() => {
-    if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow });
+    if (view.current) Object.assign(view.current, { speed: props.speed, loop: props.loop, follow: props.follow, days: props.days });
     view.current?.wake();
-  }, [props.speed, props.loop, props.follow, view]);
+  }, [props.speed, props.loop, props.follow, props.days, view]);
   useLayoutEffect(() => view.current?.drawFlat(props.flat), [props.flat, view]);
   useLayoutEffect(() => view.current?.dress(props.wardrobe), [props.wardrobe, view]);
 

@@ -3,6 +3,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Land } from "./land";
+import { hourAt, type Hour } from "./life";
 import { Models, type Stance, type Wardrobe } from "./models";
 import { PixelMap } from "./pixels";
 import type { Frame, Kind, Replay, Shape } from "./replay";
@@ -113,9 +114,13 @@ function floorOf(ground: string): T.Texture {
 const SKY = {
   vertexShader: `varying vec3 way; void main() { way = position; vec4 at = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = at.xyww; }`,
   fragmentShader: `
-    uniform vec3 high; uniform vec3 low; varying vec3 way;
+    uniform vec3 high; uniform vec3 low; uniform float stars; varying vec3 way;
     void main() {
-      gl_FragColor = vec4(mix(low, high, smoothstep(0.0, 0.42, normalize(way).z)), 1.0);
+      vec3 to = normalize(way);
+      vec3 at = to * 90.0;
+      float luck = fract(sin(dot(floor(at), vec3(12.99, 78.23, 37.72))) * 43758.55);
+      float star = step(0.994, luck) * smoothstep(0.32, 0.05, length(fract(at) - 0.5)) * smoothstep(0.02, 0.2, to.z);
+      gl_FragColor = vec4(mix(low, high, smoothstep(0.0, 0.42, to.z)) + star * stars, 1.0);
       #include <colorspace_fragment>
     }`,
 };
@@ -133,6 +138,8 @@ export class Viewport {
   loop = true;
   /** Move along with the agent, in the scenes that name one. */
   follow = true;
+  /** Whether it gets dark now and then in a landscape. */
+  days = true;
   /** Called after each drawing, with the frame that is shown, how long drawing took, and what it is a frame of. */
   onDraw: (frame: Frame | null, milliseconds: number, replay: Replay | null) => void = () => {};
   /** Called when the end is reached and `loop` is off. */
@@ -163,7 +170,7 @@ export class Viewport {
   private readonly controls: OrbitControls;
   private readonly light = new T.DirectionalLight(0xfff4e6, 2.4);
   private readonly floor: T.Mesh<T.PlaneGeometry, T.MeshLambertMaterial>;
-  private readonly sky = new T.Mesh(new T.SphereGeometry(1, 32, 16), new T.ShaderMaterial({ ...SKY, side: T.BackSide, depthWrite: false, uniforms: { high: { value: new T.Color() }, low: { value: new T.Color() } } }));
+  private readonly sky = new T.Mesh(new T.SphereGeometry(1, 32, 16), new T.ShaderMaterial({ ...SKY, side: T.BackSide, depthWrite: false, uniforms: { high: { value: new T.Color() }, low: { value: new T.Color() }, stars: { value: 0 } } }));
   private readonly around = new T.HemisphereLight(0xf4f1ee, 0x474344, 1.6);
   private ground = "tiles";
   private readonly watcher: ResizeObserver;
@@ -636,7 +643,8 @@ export class Viewport {
     }
     const passed = this.playing && this.last ? (now - this.last) / 1000 : Infinity;
     this.last = this.playing || this.replay?.live ? now : 0;
-    const shown = this.place();
+    const hour = hourAt(Math.max(0, this.time), this.days);
+    const shown = this.place(hour.dark);
     if (shown) this.moveAlong(shown, passed * this.speed);
     if (this.sky.visible) this.sky.position.copy(this.camera.position);
     if (this.trip) {
@@ -649,7 +657,7 @@ export class Viewport {
       if (part === 1) this.trip = null;
       this.wake();
     }
-    if (this.land) this.shine();
+    if (this.land) this.shine(hour);
     this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began, this.replay);
     const goes = (this.playing || (!!this.replay?.live && !!this.map)) && !!this.replay;
@@ -682,14 +690,24 @@ export class Viewport {
   }
 
   /** On a large map, the shadows are made for the part that is looked at. */
-  private shine() {
+  private shine(hour: Hour) {
     const { target } = this.controls;
     const far = this.camera.position.distanceTo(target);
     const reach = Math.min(this.size, Math.max(8, far * 0.7));
     this.camera.near = Math.max(0.05, far * 0.04);
     this.camera.updateProjectionMatrix();
     this.light.target.position.copy(target);
-    this.light.position.copy(target).add(P2.set(-0.55, -0.6, 1.05).multiplyScalar(this.size));
+    this.light.position.copy(target).add(P2.copy(hour.from).multiplyScalar(this.size));
+    this.light.color.copy(hour.sun);
+    this.light.intensity = hour.strength;
+    this.around.color.copy(hour.above);
+    this.around.groundColor.copy(hour.below);
+    this.around.intensity = hour.soft;
+    this.stage.fog?.color.copy(hour.low);
+    const { high, low, stars } = this.sky.material.uniforms;
+    high!.value.copy(hour.high);
+    low!.value.copy(hour.low);
+    stars!.value = hour.dark;
     const shadow = this.light.shadow.camera;
     [shadow.left, shadow.right, shadow.bottom, shadow.top, shadow.far] = [-reach, reach, -reach, reach, this.size * 4];
     shadow.updateProjectionMatrix();
@@ -713,7 +731,7 @@ export class Viewport {
   }
 
   /** Put every entity where it is now, and return the frame before that moment. */
-  private place(): Frame | null {
+  private place(dark = 0): Frame | null {
     if (!this.replay) return null;
     const { frames, scene } = this.replay;
     if (!frames.length) return null;
@@ -733,7 +751,7 @@ export class Viewport {
     this.now = a;
     this.corners.visible = false;
     this.pixels?.begin(a.cells, scene.layers && this.replay.live ? performance.now() / 1000 : Math.max(0, this.time));
-    this.land?.begin(a.cells, Math.max(0, this.time));
+    this.land?.begin(a.cells, Math.max(0, this.time), dark);
     this.models?.begin(Math.max(0, this.time));
     const first = scene.follow ? a.kind.indexOf(scene.kinds.findIndex(({ name }) => name === scene.follow)) : -1;
     const lasts = Math.max(1, b.tick - a.tick) * scene.seconds_per_tick;
@@ -767,7 +785,7 @@ export class Viewport {
         if (this.land) {
           const act = doing(looks, a.values, i * width);
           this.above(a, i, P);
-          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0, act, act === "fight" ? this.foe(a, i, looks, side) : undefined);
+          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0, act, act === "fight" ? this.foe(a, i, looks, side) : undefined, sick(looks, a.values, i * width));
           continue;
         }
         this.map.add(a.kind[i]!, P.x, P.y, P.z, side, look, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
@@ -860,6 +878,12 @@ export class Viewport {
 function doing(kind: Kind, values: Float32Array, from: number): string | undefined {
   const at = kind.values.findIndex(([name]) => name === "doing");
   return at < 0 ? undefined : kind.values[at]![3]?.[values[from + at]!]?.toLowerCase();
+}
+
+/** Whether somebody is sick, if the kind has a Value called that. */
+function sick(kind: Kind, values: Float32Array, from: number): boolean {
+  const at = kind.values.findIndex(([name]) => name === "sick");
+  return at >= 0 && values[from + at]! > 0.5;
 }
 
 /** Four corners around something that was picked. */

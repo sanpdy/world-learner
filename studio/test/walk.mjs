@@ -62,6 +62,22 @@ page.on("console", (message) => message.type() === "error" && problems.push(`${m
 const began = Date.now();
 const say = (text) => console.log(`${((Date.now() - began) / 1000).toFixed(1).padStart(5)} s  ${text}`);
 const picture = async (name) => pictures && (await page.screenshot({ path: join(pictures, `${name}.png`) }));
+/** How bright the viewport is on average, from 0 to 255. */
+const brightness = async () => {
+  const shot = (await page.locator(".stage canvas").screenshot()).toString("base64");
+  const other = await browser.newPage();
+  const mean = await other.evaluate(async (shot) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${shot}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement("canvas"), { width: 64, height: 64 });
+    const g = canvas.getContext("2d");
+    g.drawImage(image, 0, 0, 64, 64);
+    return g.getImageData(0, 0, 64, 64).data.reduce((sum, value, i) => (i % 4 === 3 ? sum : sum + value), 0) / (64 * 64 * 3);
+  }, shot);
+  await other.close();
+  return mean;
+};
 const button = (name, exact = false) => page.getByRole("button", { name, exact });
 const must = (ok, text) => {
   if (!ok) throw new Error(text);
@@ -228,9 +244,24 @@ try {
   await page.keyboard.press("m");
   say("a village wears models that were just added");
 
-  // A world that goes on, and that can be changed.
+  // It gets dark on a map, unless somebody does not want that. Paused, so that it takes no time to draw.
+  await page.keyboard.press("Space");
   await page.locator("header select").selectOption({ label: "my_realm" });
   await page.getByText(/my_realm as it is now/).waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await page.getByLabel("Position in the episode").fill("345");
+  await page.evaluate("document.activeElement.blur()");
+  await page.waitForTimeout(700);
+  const night = await brightness();
+  await picture("12-night");
+  await page.keyboard.press("t");
+  await page.waitForTimeout(700);
+  const day = await brightness();
+  must(day > 1.3 * night, `a map is darker at night: ${night.toFixed(0)} and ${day.toFixed(0)}`);
+  await page.keyboard.press("t");
+  await page.keyboard.press("Space");
+
+  // A world that goes on, and that can be changed.
   await page.getByLabel("kingdoms", { exact: true }).fill("40");
   await page.getByRole("alert").filter({ hasText: "1 to 12" }).waitFor();
   must(await button("Start Run").isDisabled(), "what the world does not allow cannot be started");
