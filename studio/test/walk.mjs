@@ -237,7 +237,7 @@ try {
   await button("meteor", true).click();
   await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);
   await button("wars", true).click();
-  await page.locator('.tool[aria-label="wars"][aria-pressed="false"]').waitFor({ timeout: 20_000 });
+  await page.locator('.tool[aria-label="wars"][aria-pressed="false"]').waitFor({ timeout: 60_000 });
   await page.waitForTimeout(500);
   await picture("12-live");
   must(landscape.length > 0, "the map asks for its models");

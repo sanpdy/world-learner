@@ -19,6 +19,8 @@ const COVERED = "-";
 const SIDE = /^side/i;
 /** Poses of a clip that are worked out in advance. */
 const POSES = 32;
+/** Clips of a model that are read, besides walking and standing. */
+const ACTS = 24;
 /** With skins there is a copy for each body, and more than this would be slow. */
 const COPIES = 150;
 /** Files have y up and look along z. Worlds have z up and look along x. */
@@ -45,10 +47,12 @@ interface Model {
   pieces: Piece[];
   walk?: Clip;
   idle?: Clip;
+  /** Other clips by name, such as fight. They play while somebody does what they are called. */
+  acts: Map<string, Clip>;
   low: T.Vector3;
   high: T.Vector3;
   /** Only for models with a skin, which are drawn one by one. */
-  skinned?: { root: T.Object3D; walk?: T.AnimationClip; idle?: T.AnimationClip };
+  skinned?: { root: T.Object3D; walk?: T.AnimationClip; idle?: T.AnimationClip; acts: Map<string, T.AnimationClip> };
 }
 
 const loaded = new Map<string, Promise<Model>>();
@@ -80,9 +84,10 @@ async function read(file: ArrayBuffer): Promise<Model> {
     skin ||= (node as T.SkinnedMesh).isSkinnedMesh;
   });
   const parents = nodes.map((node) => nodes.indexOf(node.parent!));
-  const model: Model = { names: nodes.map(({ name }) => name), parents, rest: matrices(nodes), pieces: [], low: box.min, high: box.max };
+  const model: Model = { names: nodes.map(({ name }) => name), parents, rest: matrices(nodes), pieces: [], acts: new Map(), low: box.min, high: box.max };
+  const others = animations.filter((one) => one !== walk && one !== idle).slice(0, ACTS);
   if (skin) {
-    model.skinned = { root, walk, idle };
+    model.skinned = { root, walk, idle, acts: new Map(others.map((one) => [one.name.toLowerCase(), one])) };
     return model;
   }
   nodes.forEach((node, i) => {
@@ -107,6 +112,7 @@ async function read(file: ArrayBuffer): Promise<Model> {
   };
   if (walk) model.walk = sample(walk);
   if (idle) model.idle = sample(idle);
+  for (const one of others) model.acts.set(one.name.toLowerCase(), sample(one));
   return model;
 }
 
@@ -152,6 +158,10 @@ interface Motion {
   walked: number;
   /** From 0, standing, to 1, walking. */
   going: number;
+  /** What they do, what they did before, and how far they have changed over, from 0 to 1. */
+  act: string;
+  before: string;
+  changed: number;
   seen: number;
 }
 
@@ -165,6 +175,10 @@ export interface Stance {
   y: number;
   /** The color of its side, if that is not the same for the whole kind. */
   tint?: T.Color | undefined;
+  /** What it is doing, which is played if the model has a clip with that name. */
+  act?: string | undefined;
+  /** Where it looks while it does not walk, in radians, if that is known. */
+  toward?: number | undefined;
 }
 
 interface Dressed {
@@ -175,7 +189,7 @@ interface Dressed {
   /** One piece of a model, which only moves as its body does. */
   stiff: boolean;
   meshes: { mesh: T.InstancedMesh; node: number; side: boolean }[];
-  copies: Map<number, { root: T.Object3D; walk?: T.AnimationAction; idle?: T.AnimationAction; mixer: T.AnimationMixer }>;
+  copies: Map<number, { root: T.Object3D; walk?: T.AnimationAction; idle?: T.AnimationAction; mixer: T.AnimationMixer; acts: Map<string, T.AnimationAction> }>;
   spare: Dressed["copies"] extends Map<number, infer Copy> ? Copy[] : never;
   used: number;
   color: string;
@@ -305,20 +319,30 @@ export class Models {
     }
     const i = dressed.used++;
     const count = model.names.length;
-    const idle = motion && model.idle && poseAt(this.time / model.idle.seconds + body.entity * 0.37);
-    const walk = motion && model.walk && poseAt(motion.walked);
-    const going = walk ? motion!.going : 0;
+    const going = motion && model.walk ? motion.going : 0;
+    // What to do with the whole body, from the least to the most important.
+    const layers: [Clip, number, number][] = LAYERS;
+    layers.length = 0;
+    if (motion && going < 0.99) {
+      const clip = (act: string) => model.acts.get(act) ?? model.idle;
+      const [now, before] = [clip(motion.act), clip(motion.before)];
+      const own = body.entity * 0.37;
+      if (before && before !== now && motion.changed < 1) layers.push([before, this.time / before.seconds + own, 1]);
+      if (now) layers.push([now, this.time / now.seconds + own, layers.length ? motion.changed : 1]);
+    }
+    if (going > 0.01) layers.push([model.walk!, motion!.walked, layers.length ? going : 1]);
     if (dressed.meshes[0] && i >= dressed.meshes[0].mesh.instanceMatrix.count) this.grow(dressed);
     for (const { mesh, node, side } of dressed.meshes) {
-      const still = idle ? [model.idle!.poses, (idle.pose * count + node) * 16] as const : ([model.rest, node * 16] as const);
-      if (!walk || going < 0.01) M2.fromArray(still[0] as unknown as number[], still[1]);
-      else {
+      if (!layers.length) M2.fromArray(model.rest as unknown as number[], node * 16);
+      for (const [{ poses }, rounds, much] of layers) {
         // Between two poses, the pieces turn so little that their matrices can be mixed.
-        const [a, b] = [(walk.pose * count + node) * 16, (walk.next * count + node) * 16];
-        const { poses } = model.walk!;
+        const place = (((rounds % 1) + 1) % 1) * POSES;
+        const pose = Math.floor(place) % POSES;
+        const [a, b, part] = [(pose * count + node) * 16, (((pose + 1) % POSES) * count + node) * 16, place - Math.floor(place)];
+        const to = M2.elements;
         for (let k = 0; k < 16; k++) {
-          const step = poses[a + k]! + (poses[b + k]! - poses[a + k]!) * walk.part;
-          M2.elements[k] = still[0][still[1] + k]! * (1 - going) + step * going;
+          const step = poses[a + k]! + (poses[b + k]! - poses[a + k]!) * part;
+          to[k] = much === 1 ? step : to[k]! + (step - to[k]!) * much;
         }
       }
       mesh.setMatrixAt(i, M2.premultiply(M));
@@ -331,6 +355,7 @@ export class Models {
     for (const { meshes, used, copies, spare } of this.worn.values()) {
       for (const { mesh } of meshes) {
         mesh.count = used;
+        mesh.visible = used > 0;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
@@ -380,13 +405,16 @@ export class Models {
     let motion = this.motions.get(body.entity);
     if (!motion) {
       const heading = moving ? way : this.sideways ? 0 : body.entity * 2.4;
-      this.motions.set(body.entity, (motion = { heading, walked: body.entity * 0.37, going: moving ? 1 : 0, seen: 0 }));
+      this.motions.set(body.entity, (motion = { heading, walked: body.entity * 0.37, going: moving ? 1 : 0, act: body.act ?? "", before: "", changed: 1, seen: 0 }));
     }
+    if (motion.act !== (body.act ?? "")) [motion.before, motion.act, motion.changed] = [motion.act, body.act ?? "", 0];
+    motion.changed = this.passed ? Math.min(1, motion.changed + this.passed / 0.3) : 1;
     motion.seen = this.draws;
     motion.walked += (speed * this.passed) / stride;
     motion.going += ((moving ? 1 : 0) - motion.going) * (1 - Math.exp(-9 * this.passed));
-    if (moving) {
-      const turn = Math.atan2(Math.sin(way - motion.heading), Math.cos(way - motion.heading));
+    if (moving || body.toward !== undefined) {
+      const to = moving ? way : body.toward!;
+      const turn = Math.atan2(Math.sin(to - motion.heading), Math.cos(to - motion.heading));
       motion.heading += turn * (this.passed ? 1 - Math.exp(-11 * this.passed) : 1);
     }
     return motion;
@@ -394,7 +422,7 @@ export class Models {
 
   /** Models with a skin bend, so each body has a copy of its own. */
   private puppet(dressed: Dressed, entity: number, motion: Motion) {
-    const { root, walk, idle } = dressed.model.skinned!;
+    const { root, walk, idle, acts } = dressed.model.skinned!;
     let copy = dressed.copies.get(entity);
     if (!copy) {
       copy = dressed.spare.pop();
@@ -411,14 +439,25 @@ export class Models {
         });
         const mixer = new T.AnimationMixer(made);
         const play = (clip?: T.AnimationClip) => clip && mixer.clipAction(clip).play();
-        copy = { root: made, mixer, walk: play(walk), idle: play(idle) };
+        copy = { root: made, mixer, walk: play(walk), idle: play(idle), acts: new Map([...acts].map(([name, clip]) => [name, play(clip)!])) };
         this.group.add(made);
       }
       dressed.copies.set(entity, copy);
       copy.root.visible = true;
     }
+    const still = walk ? 1 - motion.going : 1;
+    const shares = new Map<T.AnimationAction | undefined, number>();
+    const share = (act: string, much: number) => {
+      const action = copy!.acts.get(act) ?? copy!.idle;
+      shares.set(action, (shares.get(action) ?? 0) + much * still);
+    };
+    share(motion.act, motion.changed);
+    share(motion.before, 1 - motion.changed);
+    for (const action of [copy.idle, ...copy.acts.values()]) {
+      action?.setEffectiveWeight(shares.get(action) ?? 0);
+      if (action && action !== copy.idle) action.time = (this.time + entity * 0.37) % action.getClip().duration;
+    }
     copy.walk?.setEffectiveWeight(idle ? motion.going : 1);
-    copy.idle?.setEffectiveWeight(walk ? 1 - motion.going : 1);
     if (copy.walk) copy.walk.time = (((motion.walked % 1) + 1) % 1) * walk!.duration;
     if (copy.idle) copy.idle.time = (this.time + entity * 0.37) % idle!.duration;
     copy.mixer.update(0);
@@ -439,11 +478,12 @@ export interface Worn {
   fit?: [number, number];
 }
 
-/** The models for something on a map: the chosen one, or those with its name, such as tree or tree_pine. */
-export function mapped(name: string, fit: [number, number], { models, looks }: Wardrobe): Worn[] {
+/** The models for something on a map: the chosen one, or those with its name, such as tree or
+ * tree_pine. A kind with several looks can have a model for each, with its number: person_4. */
+export function mapped(name: string, fit: [number, number], { models, looks }: Wardrobe, look = -1): Worn[] {
   const chosen = looks[name];
   const own = name.replaceAll(" ", "_");
-  const names = chosen ? [chosen.model] : own in models ? [own] : Object.keys(models).filter((one) => one.startsWith(`${own}_`)).sort();
+  const names = chosen ? [chosen.model] : `${own}_${look}` in models ? [`${own}_${look}`] : own in models ? [own] : Object.keys(models).filter((one) => one.startsWith(`${own}_`) && !/_\d+$/.test(one)).sort();
   return names
     .filter((one) => one in models)
     .map((one) => ({ name: one, part: "", scale: chosen?.scale ?? 1, exact: 0, turn: T.MathUtils.degToRad(chosen?.turn ?? 0), at: [0, 0, chosen?.up ?? 0], fit }));
@@ -488,12 +528,7 @@ function tinted(material: T.Material, color: string): T.Material {
   return own;
 }
 
-function poseAt(rounds: number): { pose: number; next: number; part: number } {
-  const place = (((rounds % 1) + 1) % 1) * POSES;
-  const pose = Math.floor(place) % POSES;
-  return { pose, next: (pose + 1) % POSES, part: place - Math.floor(place) };
-}
-
+const LAYERS: [Clip, number, number][] = [];
 const WHITE = new T.Color(1, 1, 1);
 const M = new T.Matrix4();
 const M2 = new T.Matrix4();

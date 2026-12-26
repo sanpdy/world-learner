@@ -378,6 +378,44 @@ def test_dice_give_no_child_a_taken_place(tmp_path: Path) -> None:
     assert not bool(env.legal(env._state)["farmer"]["do"][..., 3].any())
 
 
+def test_fighters_look_at_each_other(tmp_path: Path) -> None:
+    env = world("duel", tmp_path, 1)
+    env.reset(torch.zeros(1, dtype=torch.int64))
+    for swapped in (False, True):
+        if swapped:
+            env._state.x, env._state.face = env._state.x.flip(1), env._state.face.flip(1)
+        bodies = env.draw(env._state, 0)
+        gloves = [
+            {body.id // 2: body for body in bodies if body.kind == f"{team}_glove"}
+            for team in ("red", "blue")
+        ]
+        chests = [body for body in bodies if body.kind == "fighter"]
+        for own, other, hands in zip(chests, chests[::-1], gloves, strict=True):
+            assert own.rotation is not None
+            w, x, y, z = own.rotation
+            assert w * w + x * x + y * y + z * z == pytest.approx(1)
+            forward = 1 - 2 * (y * y + z * z)  # how much its front points to the right
+            assert forward * (other.x - own.x) > 0
+            assert all((hand.x - own.x) * (other.x - own.x) > 0 for hand in hands.values())
+
+
+def test_villagers_show_what_they_do(tmp_path: Path) -> None:
+    env = world("village", tmp_path, 1, places=8)
+    env.reset(torch.zeros(1, dtype=torch.int64))
+    s = env._state
+    s.plant_x[:, 0], s.plant_y[:, 0], s.stock[:, 0] = 3.0, 3.0, 5.0
+    s.x[:, 0], s.y[:, 0] = 3.0, 3.0
+    act = {
+        name: {part: torch.zeros(1, 8, dtype=torch.int64) for part in ("move", "do")}
+        for name in ("farmer", "woodcutter")
+    }
+    act["farmer"]["do"][:, 0] = 1
+    env.step(act)
+    doing = [body.values[-1] for body in env.draw(env._state, 0) if body.kind == "farmer"]
+    assert doing[0] == 1  # gather
+    assert not any(doing[1:])
+
+
 @pytest.mark.parametrize("legs", [2, 4, 6, 8])
 def test_every_robot_can_be_checked_and_drawn(legs: int, tmp_path: Path) -> None:
     pytest.importorskip("mujoco")

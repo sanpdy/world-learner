@@ -80,6 +80,8 @@ side. Seen from above (seen_from="above"), a map lies in x and y.
 - Kind(..., model=Model("fox")) also names a 3D model. Whoever has fox.glb in the folder models, beside
   the worlds, sees it instead of the shapes, as high as they are. Always give shapes too: they are
   what everybody else sees. On maps, things and kinds wear the model with their own name.
+- A model walks when its body moves, with its clip walk, and stands with idle. With a Value called
+  doing that has options, it plays the clip named like the option: fight, build, chop and so on.
 - SceneDescription(ground="grass") puts everything outdoors: grass, sand, snow or stone.
 - turn is in radians: seen from above it turns to the left, from the side it leans to the right.
 - The numbers in Body(values=...) follow the order of Kind.values.

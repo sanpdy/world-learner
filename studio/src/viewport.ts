@@ -5,7 +5,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Land } from "./land";
 import { Models, type Stance, type Wardrobe } from "./models";
 import { PixelMap } from "./pixels";
-import type { Frame, Replay, Shape } from "./replay";
+import type { Frame, Kind, Replay, Shape } from "./replay";
 
 const COLORS: Record<string, string> = {
   gray: "#8b8280",
@@ -120,6 +120,13 @@ const SKY = {
     }`,
 };
 
+/** How sharp pictures are, in pixels for each of the page, and whether there are shadows. */
+const EASE = [
+  { sharp: 2, shadows: true },
+  { sharp: 1, shadows: true },
+  { sharp: 0.75, shadows: false },
+];
+
 export class Viewport {
   playing = true;
   speed = 1;
@@ -190,12 +197,18 @@ export class Viewport {
   private last = 0;
   /** Where the followed agent was when the camera last moved along. */
   private focus: T.Vector3 | null = null;
+  /** How long pictures take while things move, in milliseconds, and since how many pictures. */
+  private lag = { mean: 16, count: 0, last: 0 };
+  /** The place in EASE: on slow computers there is less to draw. */
+  private ease = 0;
+  /** Whether not even that was enough for a landscape. */
+  private tooMuch = false;
   /** On the way to somebody. */
   private trip: { began: number; from: T.Vector3; to: T.Vector3; eye: T.Vector3; end: T.Vector3 } | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, EASE[0]!.sharp));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.stage.background = new T.Color(INDOORS);
@@ -251,6 +264,7 @@ export class Viewport {
   dress(wardrobe: Wardrobe | null) {
     if (JSON.stringify(wardrobe) === JSON.stringify(this.wardrobe)) return;
     this.wardrobe = wardrobe;
+    if (!wardrobe) this.tooMuch = false;
     this.fit();
   }
 
@@ -268,7 +282,7 @@ export class Viewport {
     };
     if (this.map && replay) {
       put(null);
-      if (!wardrobe || this.flat || !Land.possible(replay.scene, wardrobe)) return this.settle(null);
+      if (!wardrobe || this.flat || this.tooMuch || !Land.possible(replay.scene, wardrobe)) return this.settle(null);
       void Land.make(replay.scene, Math.max(1, this.room), wardrobe, this.onTrouble).then((land) => (number === this.dressing ? this.settle(land) : land.dispose()));
       return;
     }
@@ -638,8 +652,34 @@ export class Viewport {
     if (this.land) this.shine();
     this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began);
-    if ((this.playing || (this.replay?.live && this.map)) && this.replay && this.request === 0) this.wake();
+    const goes = (this.playing || (!!this.replay?.live && !!this.map)) && !!this.replay;
+    if (goes && this.request === 0) this.wake();
+    this.keepUp(now, goes);
   };
+
+  /** Draw less if this computer cannot keep up, so that everything else stays quick. */
+  private keepUp(now: number, goes: boolean) {
+    const { lag } = this;
+    // A long pause says nothing: the window may have been hidden.
+    if (lag.last) {
+      lag.mean += 0.1 * (Math.min(300, now - lag.last) - lag.mean);
+      lag.count++;
+    }
+    lag.last = goes ? now : 0;
+    if (lag.count < 5 || lag.count * lag.mean < 700 || lag.mean < 55) return;
+    [lag.count, lag.mean] = [0, 16];
+    if (this.ease === EASE.length - 1) {
+      if (!this.land) return;
+      this.tooMuch = true;
+      this.fit();
+      this.onTrouble("This computer draws the landscape too slowly, so here is the map in pixels. Press M twice to try again.");
+      return;
+    }
+    this.ease++;
+    this.light.castShadow = EASE[this.ease]!.shadows;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, EASE[this.ease]!.sharp));
+    this.resize();
+  }
 
   /** On a large map, the shadows are made for the part that is looked at. */
   private shine() {
@@ -725,8 +765,9 @@ export class Viewport {
         // Everybody starts with another foot.
         const look = looks.look ? a.values[i * width + looks.values.findIndex(([name]) => name === looks.look)]! : 0;
         if (this.land) {
+          const act = doing(looks, a.values, i * width);
           this.above(a, i, P);
-          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0);
+          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0, act, act === "fight" ? this.foe(a, i, looks, side) : undefined);
           continue;
         }
         this.map.add(a.kind[i]!, P.x, P.y, P.z, side, look, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
@@ -738,6 +779,7 @@ export class Viewport {
       if (this.models) {
         const goes = j >= 0 && b !== a;
         STANCE.entity = a.entity[i]!;
+        STANCE.act = doing(looks, a.values, i * width);
         STANCE.x = goes ? (b.position[j * 3]! - a.position[i * 3]!) / lasts : 0;
         STANCE.y = goes ? (b.position[j * 3 + 1]! - a.position[i * 3 + 1]!) / lasts : 0;
         if (this.models.add(a.kind[i]!, STANCE)) continue;
@@ -774,6 +816,20 @@ export class Viewport {
     return a;
   }
 
+  /** Where the closest one of another side is, seen from this body. */
+  private foe(frame: Frame, i: number, kind: Kind, side: number): number | undefined {
+    const at = kind.values.findIndex(([name]) => name === kind.side);
+    const { width } = this.replay!;
+    let [best, toward] = [4, undefined as number | undefined];
+    for (let k = 0; k < frame.entity.length; k++) {
+      if (frame.kind[k] !== frame.kind[i] || at < 0 || frame.values[k * width + at] === side) continue;
+      const [x, y] = [frame.position[k * 3]! - frame.position[i * 3]!, frame.position[k * 3 + 1]! - frame.position[i * 3 + 1]!];
+      const far = x * x + y * y;
+      if (far < best) [best, toward] = [far, Math.atan2(y, x)];
+    }
+    return toward;
+  }
+
   /** On a map, `z` says what is drawn in front: 0 for those on the ground, 1 for what belongs to
    * somebody above or below it, and from 2 up what is in the sky, that many squares higher. */
   private above(frame: Frame, i: number, at: T.Vector3) {
@@ -798,6 +854,12 @@ export class Viewport {
     }
     at.z = this.land!.heightAt(at.x, at.y) + up;
   }
+}
+
+/** What a body does, if its kind has a Value called doing: the name of the clip to play. */
+function doing(kind: Kind, values: Float32Array, from: number): string | undefined {
+  const at = kind.values.findIndex(([name]) => name === "doing");
+  return at < 0 ? undefined : kind.values[at]![3]?.[values[from + at]!]?.toLowerCase();
 }
 
 /** Four corners around something that was picked. */

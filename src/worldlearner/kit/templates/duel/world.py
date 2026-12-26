@@ -35,7 +35,7 @@ from torch import Tensor
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld
-from worldlearner.scene import Kind, SceneDescription, Shape, Value
+from worldlearner.scene import Color, Kind, Model, SceneDescription, Shape, Value
 
 SECOND = 30  # ticks
 
@@ -416,6 +416,8 @@ class Duel(TickWorld[State]):
             for kind, number, px, pz, y, turn in pose:
                 kind = kind.replace("team", name)
                 values = energy if kind == "fighter" else ()
+                # First it looks to its side, and then it leans.
+                w, v = math.cos(face * turn / 2), math.sin(face * turn / 2)
                 bodies.append(
                     Body(
                         kind,
@@ -423,8 +425,8 @@ class Duel(TickWorld[State]):
                         x + face * px,
                         z + pz,
                         face * y,
-                        face * turn,
-                        values,
+                        values=values,
+                        rotation=(w, 0, v, 0) if face > 0 else (0, v, 0, w),
                     )
                 )
         return bodies
@@ -547,27 +549,52 @@ def _reach(
     return joint, (x + way_x * far, z + way_z * far)
 
 
+# Where the pieces of the model hang, if there is one.
+PIECES = {
+    "chest": (0.0, 1.13),
+    "vest": (0.0, 1.13),
+    "thigh": (0.0, 0.7),
+    "shin": (0.0, 0.3),
+    "boot": (0.0, 0.1),
+    "upper": (-0.21, 1.2),
+    "lower": (-0.21, 0.95),
+    "glove": (-0.21, 0.78),
+}
+
+
+def _piece(name: str) -> Model:
+    y, z = PIECES[name]
+    return Model("fighter", name, scale=1, at=(0, -y, -z))
+
+
 def _scene() -> SceneDescription:
     def limb(name: str, length: float, thick: float) -> Kind:
-        return Kind(name, (Shape("capsule", (thick, length + thick)),), color="white")
+        shape = Shape("capsule", (thick, length + thick))
+        return Kind(name, (shape,), color="white", model=_piece(name))
 
     chest = Shape("capsule", (0.27, 0.62)), Shape("sphere", (0.25,), (0.0, 0.0, 0.5))
     energy = Value("health", 0, HEALTH), Value("stamina", 0, STAMINA)
-    kinds = [Kind("floor", _arena(), color="gray"), Kind("fighter", chest, energy, color="white")]
-    for name in ("red", "blue"):
+    kinds = [
+        Kind("floor", _arena(), color="gray", model=Model("arena", scale=1)),
+        Kind("fighter", chest, energy, color="white", model=_piece("chest")),
+    ]
+    team: Color
+    for team in ("red", "blue"):
         vest = Shape("box", (0.31, 0.36, 0.42), (0.0, 0.0, 0.04))
         band = Shape("cylinder", (0.27, 0.06), (0.0, 0.0, 0.54))
         kinds += [
-            Kind(f"{name}_vest", (vest, band), color="red" if name == "red" else "blue"),
+            Kind(f"{team}_vest", (vest, band), color=team, model=_piece("vest")),
             Kind(
-                f"{name}_glove",
+                f"{team}_glove",
                 (Shape("sphere", (0.16,)),),
-                color="red" if name == "red" else "blue",
+                color=team,
+                model=_piece("glove"),
             ),
             Kind(
-                f"{name}_boot",
+                f"{team}_boot",
                 (Shape("box", (0.27, 0.13, 0.11), (0.05, 0.0, -0.045)),),
-                color="red" if name == "red" else "blue",
+                color=team,
+                model=_piece("boot"),
             ),
         ]
     kinds += [limb("thigh", THIGH, 0.16), limb("shin", SHIN, 0.13)]
@@ -580,6 +607,7 @@ def _scene() -> SceneDescription:
         kinds=tuple(kinds),
         numbers=(Value("seconds_left", 0, 30),),
         follow="fighter",
+        ground="grass",
     )
 
 

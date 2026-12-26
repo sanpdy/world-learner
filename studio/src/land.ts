@@ -53,17 +53,28 @@ export class Land {
 
   static async make(scene: Scene, room: number, wardrobe: Wardrobe, onTrouble: (text: string) => void): Promise<Land> {
     const rows = new Map<string, number[]>();
-    const gather = (all: [string, Picture[]][]) => {
+    const gather = (all: [string, Picture[], number?][]) => {
       const worn: Worn[] = [];
-      for (const [name, pictures] of all) {
-        if (rows.has(name)) continue;
-        const found = mapped(name, extent(pictures), wardrobe);
-        rows.set(name, found.map((_, i) => worn.length + i));
-        worn.push(...found);
+      const known = new Map<string, number>();
+      for (const [name, pictures, look = -1] of all) {
+        const key = look < 0 ? name : `${name}#${look}`;
+        if (rows.has(key)) continue;
+        // Several looks can share a model.
+        const found = mapped(name, extent(pictures), wardrobe, look).map((one) => {
+          const same = `${name}/${one.name}`;
+          if (!known.has(same)) known.set(same, worn.push(one) - 1);
+          return known.get(same)!;
+        });
+        rows.set(key, found);
       }
       return Models.wear(worn, wardrobe, onTrouble);
     };
-    const kinds = scene.kinds.filter((kind) => kind.pictures?.length).map((kind): [string, Picture[]] => [kind.name, kind.pictures!.slice(0, kind.pictures!.length / (kind.looks ?? 1))]);
+    const kinds = scene.kinds
+      .filter((kind) => kind.pictures?.length)
+      .flatMap((kind) => {
+        const first = kind.pictures!.slice(0, kind.pictures!.length / (kind.looks ?? 1));
+        return Array.from({ length: kind.looks ?? 1 }, (_, look): [string, Picture[], number] => [kind.name, first, (kind.looks ?? 1) > 1 ? look : -1]);
+      });
     const tiles = (look: string) => scene.layers!.filter((layer) => layer.look === look).flatMap((layer) => layer.tiles.map(([name, , , drawn]): [string, Picture[]] => [name, drawn]).filter(([, drawn]) => drawn.length));
     const [still, moving] = await Promise.all([gather(tiles("things")), gather([...kinds, ...tiles("effects"), [BOAT, [["........"]]]])]);
     return new Land(scene, room, rows, still, moving);
@@ -181,11 +192,11 @@ export class Land {
   }
 
   /** Somebody of a kind with pictures. `vx` and `vy` say how fast they go. */
-  add(kind: number, entity: number, at: T.Vector3, side: number, look: number, vx: number, vy: number) {
+  add(kind: number, entity: number, at: T.Vector3, side: number, look: number, vx: number, vy: number, act?: string, toward?: number) {
     const { name, pictures: all, looks = 1 } = this.scene.kinds[kind]!;
     const each = all!.length / looks;
     const picture = all![look * each]!;
-    const found = this.rowsOf.get(name) ?? [];
+    const found = this.rowsOf.get(looks > 1 ? `${name}#${look}` : name) ?? [];
     const swims = at.z <= this.scene.low[2] && this.heightAt(at.x, at.y, false) < this.scene.low[2] - 0.05 * this.cell;
     if (!found.length) {
       this.walking.add(this.sheet.find(picture), at.x, at.y, at.z, this.sides[side], false);
@@ -202,7 +213,9 @@ export class Land {
     stance.rotation.identity();
     stance.matrix.compose(stance.position, stance.rotation, S.setScalar(size));
     [stance.x, stance.y, stance.tint] = [carried ? vx * 1e-3 : vx, carried ? vy * 1e-3 : vy, this.tints[side]];
+    [stance.act, stance.toward] = [swims ? undefined : act, toward];
     this.moving.add(found[entity % found.length]!, stance);
+    [stance.act, stance.toward] = [undefined, undefined];
   }
 
   end() {

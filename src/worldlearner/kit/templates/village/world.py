@@ -52,6 +52,8 @@ ADULT = 40  # ticks
 OLD = 240  # ticks, and up to half as much again
 NEAR = 1.5  # metres
 REST, WORK, OFFER, RAISE = range(4)
+DOING = ("nothing", "gather", "chop", "trade", "raise a child")
+"""A 3D model plays the clip with this name, if it has one."""
 
 
 def make(
@@ -80,6 +82,8 @@ class State:
     lifespan: Tensor
     offers: Tensor
     """Who offered to trade in the last tick."""
+    does: Tensor
+    """What everybody did in the last tick, as a place in DOING. Only for whoever watches."""
     plant_x: Tensor
     plant_y: Tensor
     stock: Tensor
@@ -135,6 +139,7 @@ class Village(TickWorld[State]):
             age=dice.uniform(0, OLD / 2, people),
             lifespan=dice.uniform(OLD, 1.5 * OLD, people),
             offers=zero.bool(),
+            does=zero.long(),
             plant_x=torch.where(self.bush, column, WIDE - 1 - column).float(),
             plant_y=(squares // across).float(),
             stock=dice.uniform(1, FULL, 2 * PLANTS),
@@ -188,6 +193,8 @@ class Village(TickWorld[State]):
         # Two people trade if each is the nearest one to the other who also offers.
         own = torch.where(self.farmer, s.food, s.wood)
         s.offers = (do == OFFER) & (own >= TRADE)
+        works = torch.where(got > 0, torch.where(self.farmer, 1, 2), 0)
+        s.does = torch.where(s.offers, 3, torch.where(do == RAISE, 4, works))
         far = self._partners(s, s.offers)
         partner = far.argmin(2)
         mutual = partner.gather(1, partner) == torch.arange(far.shape[1], device=self.device)
@@ -302,7 +309,7 @@ class Village(TickWorld[State]):
             # Beside each other if several are on one square.
             around = 2 * math.pi * i / (2 * self.places)
             x, y = x + 0.28 * math.cos(around), y + 0.28 * math.sin(around)
-            values = tuple(float(v[w, i]) for v in (s.food, s.wood, s.health, s.age))
+            values = tuple(float(v[w, i]) for v in (s.food, s.wood, s.health, s.age, s.does))
             kind = "farmer" if i < self.places else "woodcutter"
             bodies.append(Body(kind, i % self.places, x, 0, y, values=values))
         return bodies
@@ -325,6 +332,7 @@ def _scene() -> SceneDescription:
         Value("wood", 0, CARRY),
         Value("health"),
         Value("age", 0, OLD),
+        Value("doing", 0, len(DOING), DOING),
     )
     berries = ((0.3, 0.1, 0.45), (-0.25, 0.2, 0.5), (0.05, -0.32, 0.4), (-0.1, 0.0, 0.62))
     return SceneDescription(
