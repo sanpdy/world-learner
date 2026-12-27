@@ -1149,12 +1149,15 @@ class Realm(TickWorld[State]):
                 about_whom = None
             sentence = words.sentence(what, titles[k], other, words.TECHNIQUES[about % 6], person)
             said.append(Told(words.NEWS[what], sentence, ("ruler", k), about_whom))
+        begun: set[tuple[int, int]] = set()
         for what, family, about in _marked(s.saga[world]):
+            if what == words.FEUD:
+                begun.add((family, about))
             sentence = words.saga(what, words.FAMILIES[family], words.FAMILIES[about])
             said.append(Told(words.SAGAS[what], sentence))
 
-        # What happens to rulers is news for everybody, and so is murder. All else is told only to
-        # those who follow somebody's life.
+        # What happens to rulers is news for everybody, and so is murder, but in a feud only the
+        # first one. All else is told only to those who follow somebody's life.
         rulers = {king for king, is_there in zip(kings, there, strict=True) if is_there}
         war = _whole(self.land.at_war(s)[world])
         side, parents = _whole(s.side[world][None])[0], _whole(s.parents[world])
@@ -1162,13 +1165,17 @@ class Realm(TickWorld[State]):
             other = people[about] if about < len(people) else ""
             second = parents[one][1] if what == words.BORN else ties.NOBODY
             murder = what == words.DIED and bool(other) and not war[side[one]][side[about]]
-            royal = what in (words.BORN, words.WED) and bool(rulers & {one, about, second})
+            royal = murder or what in (words.BORN, words.WED)
+            royal = royal and bool(rulers & {one, about, second})
+            pair = sorted((named[one][1], named[about][1])) if murder else [0, 0]
+            usual = bool(s.feuding[world, pair[0], pair[1]]) and tuple(pair) not in begun
             if what == words.WED and one > about:
                 continue  # told once for both
             sentence = words.deed(what, people[one], other, people[second] if second >= 0 else "")
             whom = ("person", about) if other else None
             name = "murder" if murder else words.DEEDS[what]
-            said.append(Told(name, sentence, ("person", one), whom, not (murder or royal)))
+            small = not royal and (not murder or usual)
+            said.append(Told(name, sentence, ("person", one), whom, small))
             if second >= 0:
                 said.append(Told(name, sentence, ("person", second), None, True))
         return said

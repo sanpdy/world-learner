@@ -232,6 +232,13 @@ def test_murder_is_not_forgiven(tmp_path: Path) -> None:
     told = env.tell(s, 0)
     assert any(one.what == "murder" and not one.small for one in told)
     assert any("feud begins" in one.text for one in told)
+    # That others follow is no surprise any more.
+    s.at[0, stranger] = s.at[0, killer]
+    s.family[0, stranger], s.king[0, 0], s.health[0, stranger] = 7, kin, 0.01
+    env._state.bond[0, killer, stranger] = -0.9
+    env.step(act)
+    told = env.tell(env._state, 0)
+    assert [one.small for one in told if one.what == "murder"] == [True]
     assert bool(env.known.can[0, kin, FIGHT]) and not bool(env.known.can[0, kin, TALK - 1])
 
 
