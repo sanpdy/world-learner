@@ -216,14 +216,19 @@ def test_publishing_does_not_wait_for_a_viewer_that_is_busy() -> None:
     stream, frames = Stream(), [town(t) for t in range(200)]
     reader = stream.subscribe()
     seen: list[int] = []
+    busy = threading.Event()
 
     def watch() -> None:
-        while update := reader.next(timeout=5):
+        while update := reader.next(timeout=60):
             seen.append(update.frame.tick)
+            busy.set()
             time.sleep(0.05)
 
     viewer = threading.Thread(target=watch, daemon=True)
     viewer.start()
+    # A slow computer may start the viewer only after everything has been published.
+    stream.publish(frames[0])
+    assert busy.wait(60)
     began = time.perf_counter()
     for _ in range(10):
         for frame in frames:
