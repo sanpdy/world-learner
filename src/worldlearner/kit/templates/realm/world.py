@@ -1161,7 +1161,9 @@ class Realm(TickWorld[State]):
         rulers = {king for king, is_there in zip(kings, there, strict=True) if is_there}
         war = _whole(self.land.at_war(s)[world])
         side, parents = _whole(s.side[world][None])[0], _whole(s.parents[world])
-        for what, one, about in _marked(s.deeds[world]):
+        deeds = _marked(s.deeds[world])
+        killers = {one: about for what, one, about in deeds if what == words.DIED}
+        for what, one, about in deeds:
             other = people[about] if about < len(people) else ""
             second = parents[one][1] if what == words.BORN else ties.NOBODY
             murder = what == words.DIED and bool(other) and not war[side[one]][side[about]]
@@ -1169,9 +1171,11 @@ class Realm(TickWorld[State]):
             royal = royal and bool(rulers & {one, about, second})
             pair = sorted((named[one][1], named[about][1])) if murder else [0, 0]
             usual = bool(s.feuding[world, pair[0], pair[1]]) and tuple(pair) not in begun
-            if what == words.WED and one > about:
+            if what in (words.WED, words.FRIENDS) and one > about and (what, about, one) in deeds:
                 continue  # told once for both
             sentence = words.deed(what, people[one], other, people[second] if second >= 0 else "")
+            if what == words.WIDOWED and killers.get(about, len(people)) < len(people):
+                sentence += f", killed by {people[killers[about]]}"
             whom = ("person", about) if other else None
             name = "murder" if murder else words.DEEDS[what]
             small = not royal and (not murder or usual)

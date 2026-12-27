@@ -220,6 +220,7 @@ def test_murder_is_not_forgiven(tmp_path: Path) -> None:
     killer, victim, kin, stranger = range(4)
     s.bond[0, killer, victim] = -0.9
     s.bond[0, kin, victim] = 0.8
+    s.spouse[0, kin], s.spouse[0, victim] = victim, kin
     s.health[0, victim] = 0.01
     act = rest(env)
     act["person"]["do"][0, killer] = FIGHT
@@ -232,6 +233,7 @@ def test_murder_is_not_forgiven(tmp_path: Path) -> None:
     told = env.tell(s, 0)
     assert any(one.what == "murder" and not one.small for one in told)
     assert any("feud begins" in one.text for one in told)
+    assert any("loses" in one.text and "killed by" in one.text for one in told)
     # That others follow is no surprise any more.
     s.at[0, stranger] = s.at[0, killer]
     s.family[0, stranger], s.king[0, 0], s.health[0, stranger] = 7, kin, 0.01
