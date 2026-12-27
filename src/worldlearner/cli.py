@@ -96,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
     host.add_argument("world")
     host.add_argument("--by", default="", metavar="RUN@STEP", help="who lives there")
     host.add_argument("--settings", default="{}", help="of the world, as JSON")
+    host.add_argument("--saved", default="", metavar="ID", help="a saved world to go on with")
     train = command("train", _train, "Train a new Run.", "set", "name", "seed", "root")
     train.add_argument("what", help="a world, cartpole, or a .json file with settings")
     train.add_argument(
@@ -400,6 +401,7 @@ def _host(arguments: argparse.Namespace) -> int:
         by=arguments.by,
         settings=json.loads(arguments.settings),
         seed=arguments.seed,
+        saved=arguments.saved,
     )
     return 0
 

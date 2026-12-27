@@ -1,7 +1,7 @@
 /** A world that goes on live: starting it, changing it with powers, and looking closely at who lives in it. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { post, stream, type Config } from "./api";
+import { get, post, stream, type Config, type SavedWorld } from "./api";
 import { linksOf, tint } from "./links";
 import { readLive, type Frame, type Power, type Replay, type Scene, type SceneEvent } from "./replay";
 
@@ -12,53 +12,146 @@ export interface Session {
   replay: Replay | null;
   player: string;
   powers: Power[];
+  world: string;
+  lasting: boolean;
 }
 
 export interface Start {
   world: string;
+  /** A saved world that goes on. It knows all the rest itself. */
+  saved?: string;
   run?: string;
   step?: number;
   seed: number;
   settings: Config;
 }
 
-/** The world that goes on, if there is one. It ends with `end`, or when the page is closed. */
-export function useSession(onFrames: () => void, onTrouble: (text: string) => void) {
+/** How often to take a picture for a world that somebody leaves, in milliseconds. */
+const PICTURES = 20_000;
+
+/** The world that goes on, if there is one. It ends with `end`, or when the page is closed, and is saved then. */
+export function useSession(look: { onFrames: () => void; onTrouble: (text: string) => void; picture: () => Promise<string>; onSaved: () => void }) {
   const [session, setSession] = useState<Session | null>(null);
-  const ending = useRef<AbortController | null>(null);
-  const latest = useRef({ onFrames, onTrouble });
-  latest.current = { onFrames, onTrouble };
+  const going = useRef<{ stop: AbortController; id: string; over: boolean } | null>(null);
+  const closing = useRef<Promise<void>>(Promise.resolve());
+  const latest = useRef(look);
+  latest.current = look;
   const end = useCallback(() => {
-    ending.current?.abort();
-    ending.current = null;
+    const mine = going.current;
+    if (!mine) return;
+    going.current = null;
+    mine.over = true;
+    const picture = mine.id ? latest.current.picture() : null; // while it can still be seen
     setSession(null);
+    closing.current = (async () => {
+      try {
+        if (picture) {
+          await post(`/play/${mine.id}`, { do: "picture", data: await picture });
+          await post(`/play/${mine.id}/end`);
+        }
+      } catch {
+        // It had stopped already.
+      }
+      mine.stop.abort();
+      latest.current.onSaved();
+    })();
   }, []);
-  useEffect(() => end, [end]);
+  useEffect(() => () => going.current?.stop.abort(), []);
   const begin = useCallback(
     async (start: Start) => {
       end();
-      const mine = (ending.current = new AbortController());
+      await closing.current;
+      const mine = (going.current = { stop: new AbortController(), id: "", over: false });
       const { id } = await post<{ id: string }>("/play", { ...start });
-      if (mine.signal.aborted) return;
-      setSession({ id, replay: null, player: "", powers: [] });
-      const body = await stream(`/play/${id}`, mine.signal);
+      if (mine.over) return;
+      mine.id = id;
+      const blank = { id, player: "", powers: [], world: start.world, lasting: false };
+      setSession({ ...blank, replay: null });
+      const body = await stream(`/play/${id}`, mine.stop.signal);
       readLive(
         body,
         (replay, about) => {
-          const player = about.player;
-          const who = !player?.name ? "acts at random" : player.run ? `${player.name}, step ${player.step.toLocaleString("en")}` : `the ${player.name}, who follows fixed rules`;
-          if (!mine.signal.aborted) setSession({ id, replay, player: who, powers: about.powers ?? [] });
+          if (!mine.over) setSession({ ...blank, replay, player: called(about.player), powers: about.powers ?? [], lasting: !!about.lasting });
         },
-        () => latest.current.onFrames(),
+        () => mine.over || latest.current.onFrames(),
       )
-        .catch((error: Error) => mine.signal.aborted || latest.current.onTrouble(error.message))
-        .finally(() => mine.signal.aborted || end());
+        .catch((error: Error) => mine.over || latest.current.onTrouble(error.message))
+        .finally(() => mine.over || end());
     },
     [end],
   );
   const id = session?.id;
-  const tell = useCallback((command: Config) => void (id && post(`/play/${id}`, command).catch((error: Error) => latest.current.onTrouble(error.message))), [id]);
-  return { session, begin, end, tell };
+  const tell = useCallback((command: Config) => void (id && post(`/play/${id}`, command).catch((error: Error) => going.current?.id === id && latest.current.onTrouble(error.message))), [id]);
+  const lasting = !!session?.lasting;
+  useEffect(() => {
+    if (!lasting) return;
+    const take = async () => !document.hidden && tell({ do: "picture", data: await latest.current.picture() });
+    const [first, again] = [setTimeout(take, 4000), setInterval(take, PICTURES)];
+    return () => (clearTimeout(first), clearInterval(again));
+  }, [lasting, tell]);
+  const save = useCallback(async () => {
+    if (!session) return;
+    await post(`/play/${session.id}`, { do: "picture", data: await latest.current.picture() });
+    await post(`/play/${session.id}/save`, { world: session.world });
+    latest.current.onSaved();
+  }, [session]);
+  return { session, begin, end, tell, save };
+}
+
+const called = (player: { name: string; run: string | null; step: number } | undefined) =>
+  !player?.name ? "acts at random" : player.run ? `${player.name}, step ${player.step.toLocaleString("en")}` : `the ${player.name}, who follows fixed rules`;
+
+/** The worlds that were saved, and a way to ask for them again. */
+export function useSaved(): [SavedWorld[], () => void] {
+  const [saved, setSaved] = useState<SavedWorld[]>([]);
+  const ask = useCallback(() => void get<SavedWorld[]>("/saved").then(setSaved, () => {}), []);
+  useEffect(ask, [ask]);
+  return [saved, ask];
+}
+
+const ages = [[86400, "day"], [3600, "hour"], [60, "minute"]] as const;
+
+function ago(created: string): string {
+  const seconds = (Date.now() - Date.parse(created)) / 1000;
+  const found = ages.find(([size]) => seconds >= size);
+  if (!found) return "just now";
+  const count = Math.floor(seconds / found[0]);
+  return `${count} ${found[1]}${count === 1 ? "" : "s"} ago`;
+}
+
+const lasted = (seconds: number) => {
+  const [hours, minutes, rest] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, Math.floor(seconds % 60)];
+  return `${hours ? `${hours}:${String(minutes).padStart(2, "0")}` : minutes}:${String(rest).padStart(2, "0")}`;
+};
+
+const counted = (name: string, count: number) => `${count} ${count === 1 ? name : name === "person" ? "people" : `${name}s`}`;
+
+/** Worlds to come back to. A click goes on with one. */
+export function Saved({ saved, busy, onGoOn, onRemove }: { saved: SavedWorld[]; busy: boolean; onGoOn: (one: SavedWorld) => void; onRemove: (one: SavedWorld) => void }) {
+  const [sure, setSure] = useState<string | null>(null);
+  if (!saved.length) return null;
+  return (
+    <section className="saved" aria-label="Saved worlds">
+      <h2>Saved worlds</h2>
+      {saved.map((one) => (
+        <div className="keep" key={one.id} onMouseLeave={() => setSure(null)}>
+          <button className="go" disabled={busy} title={`Go on with it. Agents: ${called(one.player)}`} onClick={() => onGoOn(one)}>
+            {one.picture ? <img src={one.picture} alt="" /> : <i />}
+            <span>
+              <b>{Object.entries(one.there).map(([name, count]) => counted(name, count)).join(", ")}</b>
+              <small>after {lasted(one.seconds)}</small>
+              <small>
+                {one.left ? "when you left" : "saved"}, {ago(one.created)}
+              </small>
+            </span>
+          </button>
+          <button className="drop" disabled={busy} aria-label={sure === one.id ? "Really delete" : "Delete"} title="Delete this saved world" onClick={() => (sure === one.id ? onRemove(one) : setSure(one.id))}>
+            {sure === one.id ? "Delete?" : "✕"}
+          </button>
+        </div>
+      ))}
+    </section>
+  );
 }
 
 /** Draws rows of letters at the size of a button. */

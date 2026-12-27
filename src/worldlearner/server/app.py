@@ -36,7 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from worldlearner import runs
 from worldlearner.kit import templates
-from worldlearner.runs import Run, Status, experiment, live, looks, presets
+from worldlearner.runs import Run, Status, experiment, live, looks, presets, saves
 from worldlearner.runs.jobs import Jobs, Refused
 
 from .previews import Previews
@@ -161,7 +161,16 @@ def make_app(
         return FileResponse(path, media_type="application/octet-stream")
 
     def play(request: Request, given: Mapping[str, Any]) -> Any:
-        """Let a world go on live, with the agents of a Checkpoint if `run` names one."""
+        """Let a world go on live, with the agents of a Checkpoint if `run` names one.
+
+        With `saved`, a saved world goes on instead.
+        """
+        if given.get("saved"):
+            name = _need(given, "saved", str)
+            known = {one["id"]: one["world"] for one in saves.entries(root)}
+            if name not in known:
+                raise LookupError(f"there is no saved world {name}")
+            return {"id": sessions.start(known[name], "", {}, 0, name)}
         settings, by = given.get("settings", {}), ""
         if not isinstance(settings, dict):
             raise ValueError("settings must be an object")
@@ -182,6 +191,21 @@ def make_app(
 
     def tell(request: Request, given: Mapping[str, Any]) -> Any:
         sessions.tell(request.path_params["id"], given)
+        return {}
+
+    def end(request: Request, _: Mapping[str, Any]) -> Any:
+        """Returns once the world is saved, if it was worth it."""
+        sessions.end(request.path_params["id"])
+        return {}
+
+    def save(request: Request, given: Mapping[str, Any]) -> Any:
+        return {"id": sessions.save(request.path_params["id"], _need(given, "world", str))}
+
+    def saved(_: Request) -> Any:
+        return saves.entries(root)
+
+    def unsave(request: Request, _: Mapping[str, Any]) -> Any:
+        saves.remove(root, request.path_params["id"])
         return {}
 
     def one(request: Request) -> Any:
@@ -328,6 +352,10 @@ def make_app(
         Route("/api/play", _change(play), methods=["POST"]),
         Route("/api/play/{id}", _answer(watch)),
         Route("/api/play/{id}", _change(tell), methods=["POST"]),
+        Route("/api/play/{id}/end", _change(end), methods=["POST"]),
+        Route("/api/play/{id}/save", _change(save), methods=["POST"]),
+        Route("/api/saved", _answer(saved)),
+        Route("/api/saved/{id}/remove", _change(unsave), methods=["POST"]),
         Route(one_run, _answer(one)),
         Route(one_run + "/metrics", _answer(metrics)),
         Route(one_run + "/replays/{name}", _answer(replay)),

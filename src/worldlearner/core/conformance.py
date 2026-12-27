@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 import torch
 from torch import Tensor
 
-from .dense import DenseEnv, Ready, Step
+from .dense import DenseEnv, Lasting, Ready, Step
 from .events import Decision, EventEnv, Events, Reply
 from .registry import blame
 from .spec import EMPTY, Continuous, Discrete, EnvSpec, GroupSpec, Tensors, places
@@ -38,6 +38,7 @@ _FIXES = {
     "outside ": "scale or clamp the value, or widen low and high of its Field",
     "no legal option": "leave at least one option allowed for everyone who must act",
     "a second run": "draw every random number from `dice`, or from the seeds that reset is given",
+    "a saved world": "keep everything that the world remembers in its state, and nothing in self",
     "a run with fewer worlds": "one world affects another: look for a sum, mean or max over "
     "the first dimension, or for random numbers that all worlds share",
     "still running at max_ticks": "end the world at max_ticks, or raise it in the EnvSpec",
@@ -68,6 +69,8 @@ class Report:
 
 REPEATED = 300
 """Ticks after which a repetition has shown enough, if an episode ended until then."""
+KEPT_AT, WENT_ON = 100, 50
+"""When to save a world, and for how many ticks to compare it with one that never stopped."""
 
 
 class _Notes:
@@ -358,6 +361,8 @@ def _check_repeats(
     make: Callable[[int], DenseEnv], notes: _Notes, history: _History, worlds: int, what: str
 ) -> None:
     env = make(worlds)
+    middle = min(KEPT_AT, len(history.actions) // 2)
+    kept: Tensors | None = None
     try:
         prints = [_flat_ready(env.reset(history.seeds[:worlds].clone()))]
         ended = False
@@ -370,9 +375,41 @@ def _check_repeats(
                 if not bool(_same(value, expected[where][:worlds]).all()):
                     notes.add(tick, where, f"{what} gave a different result")
                     return
+            if tick == middle and isinstance(env, Lasting):
+                kept = env.keep()
             ended = ended or (tick > 0 and bool(prints[-1]["world_ended"].any()))
             if ended and tick >= REPEATED:
-                return
+                break
+    finally:
+        env.close()
+    if kept is not None:
+        _check_saved(make, notes, history, worlds, kept, middle)
+
+
+def _check_saved(
+    make: Callable[[int], DenseEnv],
+    notes: _Notes,
+    history: _History,
+    worlds: int,
+    kept: Tensors,
+    since: int,
+) -> None:
+    """Whether a world that was saved goes on as it did without that."""
+    env = make(worlds)
+    try:
+        assert isinstance(env, Lasting)
+        now = _flat_ready(env.go_on(kept))
+        for tick in range(since, min(since + WENT_ON, len(history.actions)) + 1):
+            if tick > since:
+                chosen = history.actions[tick - 1]
+                part = {g: {k: v[:worlds] for k, v in a.items()} for g, a in chosen.items()}
+                now = _flat_step(env.step(part))
+            for where, value in now.items():
+                if not bool(_same(value, history.prints[tick][where][:worlds]).all()):
+                    notes.add(tick, where, "a saved world went on differently")
+                    return
+    except Exception as error:
+        notes.crashed(since, error)
     finally:
         env.close()
 

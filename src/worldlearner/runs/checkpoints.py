@@ -97,8 +97,8 @@ def save(
     if partial.exists():
         shutil.rmtree(partial)
     partial.mkdir()
-    _save_tensors(partial / POLICY, policy)
-    _save_tensors(partial / RESUME, resume)
+    save_tensors(partial / POLICY, policy)
+    save_tensors(partial / RESUME, resume)
     (partial / STATE).write_text(files.to_json(dict(state)), encoding="utf-8")
     listed: dict[str, dict[str, Any]] = {}
     for name in (POLICY, RESUME, STATE):
@@ -112,7 +112,7 @@ def save(
     return Checkpoint(final)
 
 
-def _save_tensors(path: Path, tensors: "Mapping[str, Tensor]") -> None:
+def save_tensors(path: Path, tensors: "Mapping[str, Tensor]") -> None:
     from safetensors.torch import save_file  # pyright: ignore[reportUnknownVariableType]
 
     # Copies, because the format has no way to say that two names share memory.

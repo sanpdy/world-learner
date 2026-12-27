@@ -36,6 +36,7 @@ make(worlds, ...)  Returns the world. Every other argument needs a default, and 
                    nothing else can be started: Annotated[int, Between(1, 12)], or a menu with
                    Literal["low", "high"].
 State              A dataclass of tensors with everything that changes. Nothing else may change.
+                   This is what is saved when somebody wants to come back to a world.
 start(dice)        A State for the beginning of an episode.
 tick(s, act, dice) The rules, once per tick. Give the fields of s new values and return Happened.
 see(s)             What each group of agents observes, as its GroupSpec declares.
@@ -61,6 +62,9 @@ that come with it. Pause it, change its speed, and click on somebody to see thei
 options, such as names, is shown in words. Value("friend", of="person") names another body by its
 id, or nobody with -1: a click goes there, and a line on the map shows where it is. ties.py in realm
 has families, love, hate and feuds to take from.
+
+"Save" keeps the world as it is now, with its chronicle and its rules, and Play lists it. A world that
+you leave is saved by itself. It goes on exactly as it would have, even if you change its code later.
 
 Give a world powers, and you can change it while it runs:
 

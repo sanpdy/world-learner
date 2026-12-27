@@ -67,6 +67,28 @@ def test_a_world_is_played_live_and_ends_when_nobody_watches(tmp_path: Path) -> 
     assert b"FAIL" in (said := anyio.run(watch, second, 1)) and b"rocks can be 1 to 20" in said
 
 
+def test_a_live_world_is_saved_listed_and_deleted(tmp_path: Path) -> None:
+    templates.copy("runner", tmp_path / "game")
+    api, sessions = Api(tmp_path), Sessions(tmp_path / "runs", tmp_path)
+    assert api.get("/api/saved").json() == []
+    first = sessions.start("game", "", {"rocks": 3}, 7)
+    name = sessions.save(first, "game")
+    sessions.end(first)
+    (saved,) = api.get("/api/saved").json()
+    assert (saved["id"], saved["world"], saved["settings"]["rocks"]) == (name, "game", 3)
+    # It goes on without being told anything else.
+    again = sessions.start("game", "", {}, 0, name)
+    assert sessions.save(again, "game") != name
+    sessions.end(again)
+    with pytest.raises(LookupError, match="has stopped"):
+        sessions.save(again, "game")
+    assert {one["seed"] for one in api.get("/api/saved").json()} == {7}
+    assert api.post("/api/play", json={"world": "game", "saved": "x"}).status_code == 404
+    assert api.post("/api/saved/x/remove", json={}).status_code == 404
+    assert api.post(f"/api/saved/{name}/remove", json={}).status_code == 200
+    assert name not in {one["id"] for one in api.get("/api/saved").json()}
+
+
 def _client(root: Path) -> TestClient:
     return TestClient(
         make_app(root / "runs", TOKEN, within=root),

@@ -277,6 +277,33 @@ class TickWorld[S](ABC):
         self._show(self._scene.watched, None, None, self._who)
         return self._ready(self._observe(), first)
 
+    def keep(self) -> Tensors:
+        kept = {f"state.{name}": getattr(self._state, name) for name in self._shapes}
+        kept |= {"seeds": self._seeds, "ticks": self._ticks, "episode": self._episode}
+        for name in self.spec.groups:
+            kept |= {f"who.{name}": self._who[name], f"count.{name}": self._count[name]}
+        return {name: value.clone() for name, value in kept.items()}
+
+    def go_on(self, kept: Tensors) -> Mapping[str, Ready]:
+        self.reset(kept["seeds"].to(self.device))  # to have something to compare with
+        mine = self.keep()
+        if different := sorted(set(mine) ^ set(kept)):
+            raise ValueError(f"the world was saved under other rules: {', '.join(different)}")
+        for name, value in mine.items():
+            there = kept[name]
+            if (there.shape, there.dtype) != (value.shape, value.dtype):
+                raise ValueError(f"the world was saved under other rules: {name} has changed")
+        kept = {name: value.to(self.device, copy=True) for name, value in kept.items()}
+        for name in self._shapes:
+            setattr(self._state, name, kept[f"state.{name}"])
+        self._ticks, self._episode = kept["ticks"], kept["episode"]
+        self._who = {name: kept[f"who.{name}"] for name in self.spec.groups}
+        self._count = {name: kept[f"count.{name}"] for name in self.spec.groups}
+        self._scene.clear()
+        self._show(self._scene.watched, None, None, self._who)
+        # Nobody who decides remembers anything from before.
+        return self._ready(self._observe(), {n: who != EMPTY for n, who in self._who.items()})
+
     def step(self, actions: Mapping[str, Tensors]) -> Step:
         self._ticks = self._ticks + 1
         dice = Dice(self._seeds, self._episode, self._ticks)

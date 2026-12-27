@@ -246,3 +246,15 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .fine { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 2px 10px 6px; }
 .fine label { display: flex; gap: 5px; align-items: center; color: var(--dim); font-size: 11px; }
 .fine input { width: 100%; min-width: 0; height: 21px; padding: 0 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; color: var(--tx); }
+
+/* Worlds to come back to */
+.keep { display: flex; align-items: stretch; margin: 0 6px 4px; border-radius: 5px; }
+.keep:hover, .keep:focus-within { background: var(--p2); }
+.keep .go { flex: 1; min-width: 0; height: auto; display: flex; gap: 10px; align-items: center; padding: 4px; border: 0; background: none; text-align: start; white-space: normal; }
+.keep img, .keep .go > i { flex: none; width: 96px; height: 54px; border-radius: 4px; object-fit: cover; background: var(--p3); }
+.keep span { display: grid; gap: 1px; min-width: 0; }
+.keep b { font-weight: 500; color: var(--tx); }
+.keep small { color: var(--dim); }
+.keep .drop { flex: none; height: auto; padding: 0 8px; border: 0; background: none; color: var(--faint); opacity: 0; }
+.keep:hover .drop, .drop:focus-visible { opacity: 1; }
+.keep .drop:hover { color: var(--red2); }

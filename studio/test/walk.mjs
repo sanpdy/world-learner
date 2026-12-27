@@ -288,10 +288,34 @@ try {
   await page.waitForTimeout(500);
   await picture("12-live");
   must(landscape.length > 0, "the map asks for its models");
+  say("a world goes on live and can be changed");
+
+  // Whoever leaves can come back to the same people and what they lived through.
+  const keeps = page.getByLabel("Saved worlds").locator(".keep");
+  await page.keyboard.press("s");
+  await page.getByText("Saving the world").waitFor({ state: "detached" });
+  // What somebody did since then is worth keeping, however short it was.
+  await button("rain", true).click();
+  await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);
+  await page.waitForTimeout(1000);
+  const told = await page.locator(".columns.live .told").last().innerText();
   await button("End this world").click();
   await button("Play live").waitFor();
+  await keeps.nth(1).waitFor(); // the one that was saved, and the one that was left
+  must((await keeps.first().innerText()).includes("when you left"), "a world that was left is saved");
+  await keeps.first().locator("img").waitFor();
+  await picture("12-saved");
+  await keeps.first().locator(".go").click();
+  await page.locator(".columns.live .told", { hasText: told.split("\n").at(-1) }).first().waitFor({ timeout: 60_000 });
+  must(!(await page.locator(".hud").innerText()).match(/tick [0-3],/), "it goes on where it was");
+  await button("End this world").click();
+  await keeps.last().hover();
+  const many = await keeps.count();
+  await keeps.last().getByRole("button", { name: "Delete" }).click();
+  await keeps.last().getByRole("button", { name: "Really delete" }).click();
+  await page.waitForFunction((count) => document.querySelectorAll(".keep").length === count - 1, many);
   await page.keyboard.press("1");
-  say("a world goes on live and can be changed");
+  say("a world is saved, left, and goes on later");
 
   // Two that learned nothing yet are enough to see that everything about opponents works.
   await page.locator("label", { has: page.getByText("world", { exact: true }) }).locator("select").selectOption("my_duel");

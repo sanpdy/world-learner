@@ -170,6 +170,21 @@ export interface Preview {
   replay?: string | null;
 }
 
+/** A world that was saved while it went on live. */
+export interface SavedWorld {
+  id: string;
+  world: string;
+  created: string;
+  /** Nobody asked for it: it was saved when the page was left. */
+  left: boolean;
+  player: { name: string; run: string | null; step: number };
+  /** How long it had gone on, in its own time. */
+  seconds: number;
+  /** How many agents of each group were there. */
+  there: Record<string, number>;
+  picture: string;
+}
+
 /** Send a file as it is. */
 export const upload = async <T>(path: string, file: Blob): Promise<T> => (await ask(path, { method: "POST", body: file })).json();
 

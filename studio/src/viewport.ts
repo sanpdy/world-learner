@@ -456,6 +456,7 @@ export class Viewport {
     }
     if (this.land && !(same && replay?.scene.layers?.length)) this.settle(null);
     this.marks = replay && !replay.live ? marksOf(replay) : [];
+    if (!replay) this.stage.background = new T.Color(INDOORS);
     if (replay) {
       const flying = !replay.scene.layers?.length;
       if (!flying) {
@@ -607,6 +608,24 @@ export class Viewport {
     this.request ||= requestAnimationFrame(this.draw);
   }
 
+  /** A small picture of what can be seen now. */
+  async picture(width = 256, height = 144): Promise<string> {
+    const small = Object.assign(document.createElement("canvas"), { width, height });
+    // What was drawn is only there until the browser shows it.
+    this.renderer.render(this.stage, this.camera);
+    const { width: w, height: h } = this.canvas;
+    const part = Math.min(w / width, h / height);
+    small.getContext("2d")!.drawImage(this.canvas, (w - width * part) / 2, (h - height * part) / 2, width * part, height * part, 0, 0, width, height);
+    const file = await new Promise<Blob | null>((done) => small.toBlob(done, "image/jpeg", 0.8));
+    if (!file) return "";
+    const reader = new FileReader();
+    return new Promise((done) => {
+      reader.onload = () => done(reader.result as string);
+      reader.onerror = () => done("");
+      reader.readAsDataURL(file);
+    });
+  }
+
   dispose() {
     cancelAnimationFrame(this.request);
     this.request = -1;
@@ -649,7 +668,9 @@ export class Viewport {
     }
     const passed = this.playing && this.last ? (now - this.last) / 1000 : Infinity;
     this.last = this.playing || this.replay?.live ? now : 0;
-    const hour = hourAt(Math.max(0, this.time), this.days);
+    // A world that was saved goes on at the same time of day.
+    const since = this.replay?.live ? this.origin * this.replay.scene.seconds_per_tick : 0;
+    const hour = hourAt(since + Math.max(0, this.time), this.days);
     const shown = this.place(hour.dark);
     if (shown) this.moveAlong(shown, passed * this.speed);
     if (this.stay && this.held && !this.trip) {

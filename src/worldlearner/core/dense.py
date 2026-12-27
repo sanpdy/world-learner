@@ -94,6 +94,19 @@ class Telling(Protocol):
         ...
 
 
+@runtime_checkable
+class Lasting(Protocol):
+    """An environment that can be put away, and later goes on as if nothing had happened."""
+
+    def keep(self) -> Tensors:
+        """Everything that it remembers, as copies."""
+        ...
+
+    def go_on(self, kept: Tensors) -> Mapping[str, Ready]:
+        """Used instead of `reset`, by an environment with the same settings."""
+        ...
+
+
 class Power(NamedTuple):
     """Something that a person can do to a world that is running, from outside of it."""
 

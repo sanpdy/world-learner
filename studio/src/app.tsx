@@ -5,7 +5,7 @@ import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
 import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
 import { Looks } from "./looks";
 import { Assistant, Experiments, Life, useExperiments } from "./make";
-import { About, Chronicle, PACES, Sides, Tools, useSession, type Session } from "./play";
+import { About, Chronicle, PACES, Saved, Sides, Tools, useSaved, useSession, type Session, type Start } from "./play";
 import type { Frame, Power, Replay, Scene } from "./replay";
 import type { Wardrobe } from "./models";
 import { flatten, Settings, split, wrong, type Flat } from "./settings";
@@ -154,10 +154,13 @@ export function App() {
   // While a Run learns, one of its worlds is shown, unless somebody picked something else.
   const following = !building && run?.status === "running" && step === null && !picked;
   const { live, next } = useLive(following ? run.id : null);
-  const { session, begin, end, tell } = useSession(
-    () => view.current?.arrived(),
-    (text) => setNotice({ text, bad: true }),
-  );
+  const [saved, askSaved] = useSaved();
+  const { session, begin, end, tell, save } = useSession({
+    onFrames: () => view.current?.arrived(),
+    onTrouble: (text) => setNotice({ text, bad: true }),
+    picture: async () => view.current?.picture() ?? "",
+    onSaved: askSaved,
+  });
   /** Whether what is shown goes on live and can be changed. */
   const inside = mode === "Play" && !!session;
   const replay = inside ? session.replay : (live?.replay ?? kept);
@@ -193,13 +196,17 @@ export function App() {
     return () => removeEventListener("keydown", put);
   }, []);
   const use = (name: string, x: number, y: number) => tell({ do: "power", name, x, y, size });
-  const playLive = (as: "learned" | "scripted") =>
+  const goOn = (start: Start) =>
     act("Starting the world", async () => {
-      const learned = as === "learned" && run && watched !== null;
       setPlaying(true);
-      const settings = Object.fromEntries(Object.entries(liveSettings).map(([name, value]) => [name.replace("environment.settings.", ""), value]));
-      await begin({ world: current, seed: Math.floor(Math.random() * 1e6), settings, ...(learned ? { run: run.id, step: watched } : {}) });
+      await begin(start);
     });
+  const playLive = (as: "learned" | "scripted") => {
+      const learned = as === "learned" && run && watched !== null;
+      const settings = Object.fromEntries(Object.entries(liveSettings).map(([name, value]) => [name.replace("environment.settings.", ""), value]));
+      return goOn({ world: current, seed: Math.floor(Math.random() * 1e6), settings, ...(learned ? { run: run.id, step: watched } : {}) });
+    };
+  const keepWorld = () => act("Saving the world", save);
 
   /** Go to the Checkpoint nearest to a step. */
   const goTo = (target: number) => {
@@ -316,6 +323,7 @@ export function App() {
     { menu: "View", label: "Day and night on maps", keys: "T", checked: days, run: () => setDays(!days) },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: "Play this world live", keys: "P", enabled: !session && !busy && !!current && !(selected && !run) && (!!run?.checkpoints.length || !!worlds[current]?.folder), run: () => (setMode("Play"), void playLive(run?.checkpoints.length ? "learned" : "scripted")) },
+    { menu: "Playback", label: "Save the live world", keys: "S", enabled: !!session?.lasting && !busy, run: () => void keepWorld() },
     { menu: "Playback", label: "End the live world", enabled: !!session, run: end },
     { menu: "Playback", label: playing ? "Pause" : "Play", keys: "Space", run: () => setPlaying(!playing) },
     { menu: "Playback", label: "Restart", keys: "R", run: () => frame.current && view.current?.seek(replay!.frames[0]!.tick) },
@@ -378,7 +386,7 @@ export function App() {
         )}
         <Stage
           replay={replay}
-          hint={inside ? "Starting the world" : building ? "Playing the world for the first time" : recorded ? "Loading the episode" : hint(run, runs && listed, watched)}
+          hint={inside ? "Starting the world" : building ? "Playing the world for the first time" : recorded ? "Loading the episode" : hint(run, runs && listed, watched, mode === "Play" && !!worlds[current]?.folder)}
           onPick={setBody}
           onUse={(x, y) => power && use(power.name, x, y)}
           caption={inside ? `Live, ${session.player}` : building ? playedBy(building, preview) : live ? liveCaption(live, run) : caption(run, watched, picked)}
@@ -403,6 +411,11 @@ export function App() {
                     Play live
                   </button>
                 )}
+                {session?.lasting && (
+                  <button disabled={busy} title="Keep it as it is now, to come back to it later" onClick={() => void keepWorld()}>
+                    Save <kbd>S</kbd>
+                  </button>
+                )}
                 {!session && worlds[current]?.folder && !!run?.checkpoints.length && (
                   <button disabled={busy} title="With the players that come with the world, or at random" onClick={() => void playLive("scripted")}>
                     Without learning
@@ -415,6 +428,12 @@ export function App() {
                   <p className="note">
                     The world goes on for as long as you like, with {watched !== null && run ? `the agents of ${run.name} at step ${whole(watched)}` : "the players that come with it"}. You can change it while it runs.
                   </p>
+                  <Saved
+                    saved={saved.filter(({ world }) => world === current)}
+                    busy={busy}
+                    onGoOn={(one) => void goOn({ world: one.world, saved: one.id, seed: 0, settings: {} })}
+                    onRemove={(one) => void act("Deleting the saved world", async () => (await post(`/saved/${one.id}/remove`), askSaved()))}
+                  />
                   <Settings original={Object.fromEntries(Object.entries(config).filter(([name]) => name.startsWith("environment.settings.")))} changes={liveSettings} onChange={setLiveSettings} limits={run?.world?.limits} />
                 </>
               )}
@@ -533,8 +552,9 @@ function playedBy(world: string, preview: Preview | null): string {
   return `${world} as it is now, played at random`;
 }
 
-function hint(run: Detail | undefined, runs: Entry[] | null, watched: number | null): string {
+function hint(run: Detail | undefined, runs: Entry[] | null, watched: number | null, playable: boolean): string {
   if (!runs) return "Connecting to the Studio server";
+  if (!runs.length && playable) return "Play live lets this world go on, and you can change it";
   if (!runs.length) return "Start a Run, and its agent appears here with the first Checkpoint";
   if (!run) return "Loading the Run";
   if (watched === null) return "The first Checkpoint is on its way";

@@ -89,6 +89,9 @@ export interface Power {
 export interface About {
   player?: { name: string; run: string | null; step: number };
   powers?: Power[];
+  /** Whether the world can be saved, and what had happened before it was. */
+  lasting?: boolean;
+  history?: [tick: number, name: string, who: number, other: number, text: string, small: boolean][];
 }
 
 const VERSION = 2;
@@ -156,7 +159,8 @@ export async function readLive(stream: ReadableStream<Uint8Array>, onStart: (rep
       waiting = waiting.slice(24 + size);
       if (kind === "HEAD") {
         const { scene, about } = JSON.parse(text.decode(body)) as { scene: Scene; about: About };
-        replay = { scene, frames: [], events: [], width: Math.max(0, ...scene.kinds.map((k) => k.values.length)), live: true };
+        const events = (about.history ?? []).map(([tick, name, who, other, text, small]) => ({ tick, name, who, other, text, small }));
+        replay = { scene, frames: [], events, width: Math.max(0, ...scene.kinds.map((k) => k.values.length)), live: true };
         onStart(replay, about);
       } else if (kind === "TICK" && replay) {
         addBlock(body, replay.scene, replay.width, replay.frames, replay.events);
