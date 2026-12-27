@@ -36,7 +36,7 @@ from worldlearner.core import (
     seeds,
 )
 from worldlearner.learn import Player, aimless, learned, make_policies, policies_by_group, scripted
-from worldlearner.scene import Recording, SceneEvent, SceneFrame, scene_of
+from worldlearner.scene import Memory, Recording, SceneEvent, SceneFrame, scene_of
 
 from . import presets, saves
 from .index import entries
@@ -180,6 +180,7 @@ class _Life:
             self._history.extend(SceneEvent(*event) for event in before.history)
         self._began = self._saved_at = self._tick
         self._changed = self._left = False
+        self._memory = Memory(source.description, before.past if before else None)
         powers = self._playable.powers if self._playable else ()
         self._recording = Recording(
             out,
@@ -190,8 +191,10 @@ class _Life:
                 "seed": seat.about["seed"],
                 "lasting": self._lasting is not None,
                 "history": [list(event) for event in self._history],
+                "past": self._memory.keep(),
             },
             together=1,
+            memory=self._memory,
         )
         source.watch([0])
         if before:
@@ -273,7 +276,9 @@ class _Life:
             events.append(SceneEvent(tick, "again", text="A new episode begins"))
         self._history.extend(event for event in events if event.text)
         self._count(frame)
-        return dataclasses.replace(frame, tick=tick, events=tuple(events))
+        told = dataclasses.replace(frame, tick=tick, events=tuple(events))
+        self._memory.add(told)  # also if nobody sees it
+        return told
 
     def _show(self, frame: SceneFrame, always: bool = False) -> None:
         if frame.tick < self._tick:  # it goes on in an episode that is not its first
@@ -310,7 +315,8 @@ class _Life:
             "there": self._there,
             "picture": self._picture,
         }
-        saves.write(self._root, name, about, self._history, state, self._seat.code)
+        past = self._memory.keep()
+        saves.write(self._root, name, about, self._history, state, self._seat.code, past)
         self._saved_at, self._changed = self._tick, False
 
     def leave(self) -> None:

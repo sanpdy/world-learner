@@ -153,6 +153,8 @@ export class Viewport {
   /** Called where a brush is used, also while it is pulled along. */
   onUse: (x: number, y: number) => void = () => {};
 
+  /** Nobody can see it now. It goes on, but nothing is drawn. */
+  private covered = false;
   /** How large the brush is, or null for the hand, which moves the map and picks. */
   private brush: number | null = null;
   private pointer: { x: number; y: number } | null = null;
@@ -257,6 +259,11 @@ export class Viewport {
   /** Mark a body, and with `stay` keep it in the middle. */
   select(entity: number | null, stay = false) {
     [this.selected, this.stay] = [entity, stay];
+    this.wake();
+  }
+
+  cover(covered: boolean) {
+    this.covered = covered;
     this.wake();
   }
 
@@ -693,7 +700,7 @@ export class Viewport {
       this.wake();
     }
     if (this.land) this.shine(hour);
-    this.renderer.render(this.stage, this.camera);
+    if (!this.covered) this.renderer.render(this.stage, this.camera);
     this.onDraw(shown, performance.now() - began, this.replay);
     const goes = (this.playing || (!!this.replay?.live && !!this.map)) && !!this.replay;
     if (goes && this.request === 0) this.wake();

@@ -63,6 +63,11 @@ options, such as names, is shown in words. Value("friend", of="person") names an
 id, or nobody with -1: a click goes there, and a line on the map shows where it is. ties.py in realm
 has families, love, hate and feuds to take from.
 
+Kind(..., past=Past(parents=("child of", "and of"), partner="married to")) remembers everybody of
+that kind, also when they are gone, and gives them a family tree: these are names of Values that name
+another body. Past(leader="ruled by", size="people") draws kingdoms, flocks or teams over time, with
+all who led them.
+
 "Save" keeps the world as it is now, with its chronicle and its rules, and Play lists it. A world that
 you leave is saved by itself. It goes on exactly as it would have, even if you change its code later.
 

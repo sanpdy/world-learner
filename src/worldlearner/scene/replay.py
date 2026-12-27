@@ -9,6 +9,7 @@ description of the scene, and `about`. Every other block holds up to FRAMES_PER_
         frames: [tick, number of entities, 1 if final] for each frame
         events: [index of the frame, name, who, other, text] for each event, and true after that
             if it is a small one
+        past: what is new to remember in these frames, as in past.py. Left out if there is nothing
     then each array for all frames together: entity, kind, position, rotation, values, numbers
 
 If the scene has layers, their cells follow, with one byte each. Every frame after the first one in
@@ -31,6 +32,7 @@ from typing import IO, Any, NamedTuple, Self
 import numpy as np
 
 from .frame import SceneDescription, SceneEvent, SceneFrame
+from .past import Memory
 
 VERSION = 2
 MAGIC = b"WLREPLAY"
@@ -56,12 +58,15 @@ class Recording:
         about: Mapping[str, Any] | None = None,
         *,
         together: int = FRAMES_PER_BLOCK,
+        memory: Memory | None = None,
     ) -> None:
         """`about` is any JSON object, such as which policy was playing.
 
-        `together` frames wait for each other. Fewer arrive sooner, but take more space.
+        `together` frames wait for each other. Fewer arrive sooner, but take more space. A
+        `memory` already knows who was there before.
         """
         self._together = together
+        self._memory = memory or Memory(description)
         self.description = description
         self._waiting: list[SceneFrame] = []
         self._last_tick: int | None = None
@@ -79,6 +84,7 @@ class Recording:
             raise ValueError(f"tick {frame.tick} comes after tick {self._last_tick}")
         self._last_tick = frame.tick
         self._waiting.append(frame)
+        self._memory.add(frame)
         if len(self._waiting) >= self._together or frame.final:
             self._write()
 
@@ -86,6 +92,7 @@ class Recording:
         frames, self._waiting = self._waiting, []
         if not frames:
             return
+        news = self._memory.news()
         head = json.dumps(
             {
                 "frames": [[f.tick, len(f.entity), int(f.final)] for f in frames],
@@ -94,6 +101,7 @@ class Recording:
                     for i, f in enumerate(frames)
                     for event in f.events
                 ],
+                **({"past": news} if news else {}),
             }
         ).encode()
         head += b" " * (-len(head) % 4)

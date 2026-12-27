@@ -52,8 +52,8 @@ main { display: grid; grid-template-columns: var(--left) minmax(0, 1fr) var(--ri
 main.nl { --left: 0px; }
 main.nr { --right: 0px; }
 .panel { background: var(--p); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--p3) transparent; contain: strict; }
-.left { grid-column: 1; border-right: 1px solid var(--line); }
-.right { grid-column: 3; border-left: 1px solid var(--line); }
+.left { grid-column: 1; grid-row: 1; border-right: 1px solid var(--line); }
+.right { grid-column: 3; grid-row: 1; border-left: 1px solid var(--line); }
 h2 { font-size: 11px; font-weight: 600; color: var(--dim); margin: 0; height: 28px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; }
 .panel section, .panel form h2 { border-top: 1px solid var(--line); }
 h2 > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -75,7 +75,7 @@ h3 button { height: 20px; padding: 0 10px; color: var(--gold); font: inherit; }
 .compare { padding: 0; width: 24px; display: grid; place-items: center; }
 .compare i { width: 9px; height: 9px; border: 1px solid var(--faint); border-radius: 2px; }
 
-.stage { position: relative; grid-column: 2; background: #1c191a; overflow: hidden; contain: strict; }
+.stage { position: relative; grid-column: 2; grid-row: 1; background: #1c191a; overflow: hidden; contain: strict; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 .hud { position: absolute; left: 10px; right: 10px; bottom: 6px; display: flex; flex-wrap: wrap; justify-content: space-between; color: var(--dim); text-shadow: 0 1px 2px #000; pointer-events: none; }
 .hud input { flex-basis: 100%; pointer-events: auto; }
@@ -220,6 +220,8 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .told button:hover { text-decoration: underline; }
 .about h2 button[aria-pressed="true"] { background: var(--sel); border-color: var(--red2); }
 .tie { justify-self: start; height: auto; padding: 1px 0; border: 0; background: none; color: var(--tx); text-align: start; }
+.many { align-items: start; padding-top: 3px; }
+.many > span:last-child { display: grid; }
 .tie:hover { text-decoration: underline; }
 .tie i { display: inline-block; width: 7px; height: 7px; margin-right: 3px; border-radius: 50%; }
 .story { padding: 4px 10px 8px; }
@@ -258,3 +260,43 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .keep .drop { flex: none; height: auto; padding: 0 8px; border: 0; background: none; color: var(--faint); opacity: 0; }
 .keep:hover .drop, .drop:focus-visible { opacity: 1; }
 .keep .drop:hover { color: var(--red2); }
+
+/* Families and kingdoms over time, in place of the world */
+.history { grid-column: 2; grid-row: 1; z-index: 2; display: grid; grid-template-rows: 32px minmax(0, 1fr); background: #161314; overflow: hidden; contain: strict; animation: appear .16s ease-out; }
+@keyframes appear { from { opacity: 0; } }
+.history h2 { height: 32px; background: var(--p); border-bottom: 1px solid var(--line); }
+.history h2 [role="tab"] { color: var(--dim); }
+.history h2 [aria-selected="true"] { color: var(--tx); background: var(--p3); box-shadow: inset 0 -2px var(--red2); }
+.tree { overflow: auto; cursor: grab; scrollbar-width: none; }
+.tree:active { cursor: grabbing; }
+.tree > div { position: relative; }
+.tree svg { position: absolute; inset: 0; fill: none; stroke: #8b7a52; stroke-width: 1.2; pointer-events: none; animation: appear .5s ease-out; }
+.tree .pair { stroke: #ff8fa6; stroke-width: 2; }
+.card { position: absolute; left: 0; top: 0; display: grid; align-content: center; gap: 1px; padding: 0 8px; text-align: start; background: var(--p2); border: 1px solid #3a3334; border-left: 3px solid var(--faint); border-radius: 5px; transition: transform .32s cubic-bezier(.3, .8, .3, 1); animation: appear .3s ease-out; }
+.card:hover { background: var(--p3); }
+.card b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.card b i { font-style: normal; color: var(--gold); }
+.card small { font-size: 11px; display: flex; justify-content: space-between; }
+.card em { font-style: normal; color: var(--gold); }
+.card[data-gone="true"] { background: #191617; }
+.card[data-gone="true"] b { color: var(--dim); font-weight: 400; }
+.card[aria-pressed="true"] { background: var(--sel); border-color: var(--gold); }
+.card[aria-pressed="true"] b { color: var(--tx); }
+.card[aria-pressed="true"] small { color: #d9b3b8; }
+@media (prefers-reduced-motion: reduce) { .card, .tree svg, .history { transition: none; animation: none; } }
+.ages { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.spread { position: relative; overflow: hidden; }
+.spread canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.told-then { position: absolute; top: 14px; max-width: 320px; display: grid; gap: 2px; padding: 6px 10px; background: #1f1b1cf0; border: 1px solid #3a3334; border-radius: 6px; pointer-events: none; }
+.told-then .told { padding: 0; }
+.told-then .told small { width: auto; }
+.reigns { max-height: 38vh; overflow: auto; border-top: 1px solid var(--line); background: var(--p); scrollbar-width: thin; scrollbar-color: var(--p3) transparent; }
+.reigns th, .reigns td { height: 23px; }
+.reigns tbody th { position: static; background: none; color: var(--tx); font-weight: 400; }
+.reigns tr[data-gone="true"] :is(th, td) { color: var(--faint); }
+.reigns tr[aria-selected="true"] { background: var(--sel); }
+.reigns :is(th, td):last-child { width: 60%; text-align: start; white-space: normal; }
+.reigns td button { background: none; padding: 0 4px; margin: 0; }
+.reigns td button:hover { background: var(--p3); }
+.reigns td button[data-gone="true"] { color: var(--faint); }
+.reigns td button + button::before { content: "› "; color: var(--faint); }

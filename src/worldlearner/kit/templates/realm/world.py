@@ -45,7 +45,7 @@ from torch.nn import functional as F
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.blocks import newcomers
 from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld, Told, best_device
-from worldlearner.scene import Kind, Layer, SceneDescription, Tile, Value
+from worldlearner.scene import Kind, Layer, Past, SceneDescription, Tile, Value
 
 from . import maps, nature, pictures, politics, ties, words
 from .maps import (
@@ -765,9 +765,11 @@ class Realm(TickWorld[State]):
         s.gifts = torch.where(new[..., None], gifts, s.gifts)
         s.skills = torch.where(new[..., None], taught, s.skills)
         s.folk = torch.where(new, s.folk.gather(1, one), s.folk)
-        # Not that of a parent.
+        # Not that of a parent, or of a brother or sister.
         name, count = dice.whole(len(words.NAMES), p), len(words.NAMES)
         taken = (name == s.name.gather(1, one)) | (name == s.name.gather(1, other))
+        siblings = (s.parents[:, None] == one[..., None, None]).any(3) & s.alive[:, None]
+        taken = taken | (siblings & (s.name[:, None] == name[..., None])).any(2)
         s.name = torch.where(new, torch.where(taken, (name + 1 + land.slots) % count, name), s.name)
         s.at = torch.where(new, s.at.gather(1, one), s.at)
         s.loyalty = torch.where(new, s.loyalty.gather(1, one).clamp(min=0.4), s.loyalty)
@@ -1279,8 +1281,22 @@ def _scene(shape: tuple[int, int], kingdoms: int) -> SceneDescription:
         low=(0, 0, 0),
         high=(columns, rows, 1),
         kinds=(
-            Kind("person", (), person, None, p.PERSON, look="look", looks=13, side="side"),
-            Kind("ruler", (), ruler, None, p.CROWN, side="side"),
+            Kind(
+                "person",
+                values=person,
+                pictures=p.PERSON,
+                look="look",
+                looks=13,
+                side="side",
+                past=Past(parents=("child of", "and of"), partner="married to"),
+            ),
+            Kind(
+                "ruler",
+                values=ruler,
+                pictures=p.CROWN,
+                side="side",
+                past=Past(leader="ruled by", size="people"),
+            ),
             Kind("heart", (), (), None, p.HEART),
             Kind("deer", (), (), None, p.DEER),
             Kind("wolf", (), (), None, p.WOLF),

@@ -99,6 +99,9 @@ def test_a_live_world_is_saved_and_goes_on_later(tmp_path: Path) -> None:
         assert replay.first_tick == mine["tick"] < replay.last_tick
         assert replay.about["history"] == kept.history != []
         assert replay.about["lasting"]
+        assert replay.about["past"] == kept.past
+        people = [body for body in kept.past["bodies"] if body[1] == 0]
+        assert len(people) >= mine["there"]["person"] and kept.past["sizes"]
         # It does what the first one did when it went on.
         assert last.tick == mine["tick"] + 1
         assert replay.at(last.tick).tick == last.tick

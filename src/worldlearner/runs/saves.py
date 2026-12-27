@@ -3,11 +3,12 @@
 Each is a folder that needs nothing but the Run of its agents, if they learned:
 
     save.json          whose world it is, how it stood, and a small picture
-    history.json       what had happened until then, in words
+    history.json       what had happened until then, in words, and who was there
     state.safetensors  everything the world remembers
     source/            its code as it was. With a Run, that one has it
 """
 
+import json
 import re
 import secrets
 import shutil
@@ -36,6 +37,8 @@ class SavedWorld(NamedTuple):
     history: list[list[Any]]
     state: "dict[str, Tensor]"
     source: Path
+    past: dict[str, Any]
+    """Who was there, as in `worldlearner.scene.Memory.keep`."""
 
 
 def new_id(world: str) -> str:
@@ -61,6 +64,7 @@ def write(
     history: Iterable[Sequence[Any]],
     state: "Mapping[str, Tensor]",
     code: Mapping[str, bytes],
+    past: Mapping[str, Any] | None = None,
 ) -> None:
     """Save a world as `name`, from `new_id`. Until the last line it does not exist for readers."""
     final = _folder(root, name)
@@ -75,9 +79,10 @@ def write(
     partial.mkdir(parents=True)
     try:
         (partial / ABOUT).write_text(files.to_json(head), encoding="utf-8")
-        (partial / HISTORY).write_text(
-            files.to_json({"events": [*map(list, history)]}), encoding="utf-8"
-        )
+        told = {"events": [*map(list, history)], "past": past or {}}
+        # On one line, because it can be long and nobody reads it.
+        text = json.dumps(told, ensure_ascii=False, allow_nan=False)
+        (partial / HISTORY).write_text(text, encoding="utf-8")
         save_tensors(partial / STATE, state)
         for place, content in code.items():
             path = partial / SOURCE / place
@@ -110,8 +115,9 @@ def load(root: Path, name: str) -> SavedWorld:
         about = files.read_json(folder / ABOUT)
         if about["format"] > FORMAT:
             raise Damaged(f"{name} was saved by a newer version of WorldLearner")
-        history = files.read_json(folder / HISTORY)["events"]
-        return SavedWorld(about, history, load_tensors(folder / STATE), folder / SOURCE)
+        told = files.read_json(folder / HISTORY)
+        state = load_tensors(folder / STATE)
+        return SavedWorld(about, told["events"], state, folder / SOURCE, told.get("past", {}))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Damaged(f"{name} cannot be read: {error}") from error
 

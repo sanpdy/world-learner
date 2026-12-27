@@ -9,6 +9,7 @@ from .frame import (
     Kind,
     Layer,
     Model,
+    Past,
     Picture,
     SceneDescription,
     SceneEvent,
@@ -19,6 +20,7 @@ from .frame import (
     Value,
     scene_of,
 )
+from .past import Memory
 from .replay import BadReplay, Recording, Replay
 from .stream import Reader, Stream, Update
 
@@ -31,7 +33,9 @@ __all__ = [
     "HasScene",
     "Kind",
     "Layer",
+    "Memory",
     "Model",
+    "Past",
     "Picture",
     "Reader",
     "Recording",

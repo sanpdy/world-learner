@@ -5,7 +5,8 @@ import { Dialog, Menus, Palette, useShortcuts, type Command } from "./commands";
 import { useLive, usePreview, useReplay, useServer, type Known, type Live } from "./data";
 import { Looks } from "./looks";
 import { Assistant, Experiments, Life, useExperiments } from "./make";
-import { About, Chronicle, PACES, Saved, Sides, Tools, useSaved, useSession, type Session, type Start } from "./play";
+import { hasAges, History, type View } from "./history";
+import { About, Chronicle, hasFamily, PACES, Saved, Sides, Tools, useSaved, useSession, type Session, type Start } from "./play";
 import type { Frame, Power, Replay, Scene } from "./replay";
 import type { Wardrobe } from "./models";
 import { flatten, Settings, split, wrong, type Flat } from "./settings";
@@ -171,6 +172,7 @@ export function App() {
   const [size, setSize] = useState(2);
   const [body, setBody] = useState<number | null>(null);
   const [stay, setStay] = useState(false);
+  const [over, setOver] = useState<View | null>(null);
   const goSee = (who: number) => {
     setBody(who);
     view.current?.visit(who);
@@ -182,7 +184,9 @@ export function App() {
   };
   useEffect(() => view.current?.hold(inside && power ? size : null), [inside, power, size]);
   useEffect(() => view.current?.select(body, stay), [body, stay]);
-  useEffect(() => setBody(null), [replay]);
+  useEffect(() => (setBody(null), setOver(null)), [replay]);
+  const covered = mode === "Play" && over !== null && !!replay;
+  useLayoutEffect(() => view.current?.cover(covered), [covered]);
   useEffect(() => {
     end();
     setLiveSettings({});
@@ -191,7 +195,7 @@ export function App() {
   useEffect(() => tell({ do: inside && playing ? "go" : "pause" }), [inside, playing, tell]);
   useEffect(() => tell({ do: "speed", times: pace }), [pace, tell]);
   useEffect(() => {
-    const put = (e: KeyboardEvent) => e.key === "Escape" && setPower(null);
+    const put = (e: KeyboardEvent) => e.key === "Escape" && (setPower(null), setOver(null));
     addEventListener("keydown", put);
     return () => removeEventListener("keydown", put);
   }, []);
@@ -321,6 +325,8 @@ export function App() {
     { menu: "View", label: "Flat drawing", keys: "D", checked: flat, run: () => setFlat(!flat) },
     { menu: "View", label: "3D models", keys: "M", checked: models, run: () => setModels(!models) },
     { menu: "View", label: "Day and night on maps", keys: "T", checked: days, run: () => setDays(!days) },
+    { menu: "View", label: "Family tree", keys: "G", checked: mode === "Play" && over === "family", enabled: mode === "Play" && !!replay && body !== null && hasFamily(replay.scene, replay.past.bodies.get(body)?.kind), apart: true, run: () => setOver(over === "family" ? null : "family") },
+    { menu: "View", label: "Everything over time", keys: "H", checked: mode === "Play" && over === "ages", enabled: mode === "Play" && !!replay && hasAges(replay.scene), run: () => setOver(over === "ages" ? null : "ages") },
     { menu: "View", label: "Frame the whole scene", keys: "F", run: () => view.current?.frameAll() },
     { menu: "Playback", label: "Play this world live", keys: "P", enabled: !session && !busy && !!current && !(selected && !run) && (!!run?.checkpoints.length || !!worlds[current]?.folder), run: () => (setMode("Play"), void playLive(run?.checkpoints.length ? "learned" : "scripted")) },
     { menu: "Playback", label: "Save the live world", keys: "S", enabled: !!session?.lasting && !busy, run: () => void keepWorld() },
@@ -396,6 +402,7 @@ export function App() {
           {...{ playing, follow, flat, days, setPlaying, view, frame, wardrobe }}
           onTrouble={(text) => setNotice({ text, bad: true })}
         />
+        {covered && <LiveHistory {...{ replay, frame, body, over }} onOver={setOver} onSelect={goSee} />}
         {panels.right &&
           (mode === "Build" ? (
             <Build {...{ worlds, preview, draft, setDraft, busy }} scene={building ? replay?.scene : undefined} onWorld={(world) => setWorlds((before) => ({ ...before, [current]: world }))} onTrouble={(text) => setNotice({ text, bad: true })} onStart={(vary, single, seeds) => void start(vary, single, seeds)} onNew={() => setWindow("world")} />
@@ -422,7 +429,7 @@ export function App() {
                   </button>
                 )}
               </div>
-              {body !== null && replay && <LiveAbout {...{ replay, frame, body, stay }} onStay={setStay} onSelect={goSee} onClose={() => setBody(null)} />}
+              {body !== null && replay && <LiveAbout {...{ replay, frame, body, stay }} onStay={setStay} onSelect={goSee} onFamily={() => setOver("family")} onClose={() => setBody(null)} />}
               {!session && (
                 <>
                   <p className="note">
@@ -495,7 +502,7 @@ export function App() {
                 />
               )}
               {mode === "Evaluate" && measured && <Life evaluation={measured} />}
-              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={goSee} />}
+              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={goSee} onAges={() => setOver("ages")} />}
               {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} body={body} onSelect={goSee} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
             </div>
           )}
@@ -1068,8 +1075,12 @@ function useShown(frame: React.RefObject<Frame | null>): Frame | null {
   return frame.current;
 }
 
-function LiveAbout({ frame, body, ...rest }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onClose: () => void }) {
+function LiveAbout({ frame, body, ...rest }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onFamily: () => void; onClose: () => void }) {
   return <About frame={useShown(frame)} entity={body} {...rest} />;
+}
+
+function LiveHistory({ frame, ...rest }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number | null; over: View; onOver: (over: View | null) => void; onSelect: (entity: number) => void }) {
+  return <History frame={useShown(frame)} {...rest} />;
 }
 
 /** The lower panel while a world goes on live. */
@@ -1083,6 +1094,7 @@ function LivePanel(props: {
   onSize: (size: number) => void;
   onUse: (power: Power) => void;
   onSelect: (entity: number) => void;
+  onAges: () => void;
 }) {
   const shown = useShown(props.frame);
   const replay = props.session.replay!;
@@ -1093,7 +1105,14 @@ function LivePanel(props: {
         <Tools session={props.session} frame={shown} held={props.power?.name ?? null} size={props.size} onHold={props.onHold} onSize={props.onSize} onUse={props.onUse} />
       </div>
       <div>
-        <h2>Who is there</h2>
+        <h2>
+          Who is there
+          {hasAges(replay.scene) && (
+            <button title="How large they were until now (H)" onClick={props.onAges}>
+              Over time
+            </button>
+          )}
+        </h2>
         <Sides replay={replay} frame={shown} selected={props.body} onSelect={props.onSelect} />
       </div>
       <div>

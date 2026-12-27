@@ -15,7 +15,7 @@ WorldLearner is a reinforcement learning framework in Python with its own deskto
 - **Use your own 3D models.** Drop GLB files into the Studio and pick one for each creature or thing. People walk, robots move their limbs, and maps become landscapes with day and night. Your models stay on your computer.
 - **Let an AI make it.** Connect the assistant you already use, describe a world or an experiment, and watch it appear in the Studio.
 - **Watch learning happen.** Every checkpoint comes with a recorded episode you can play, pause and step through.
-- **Step in.** Let a trained world run live, for as long as you like. Click on anyone to see who they are, whom they love and hate, and the story of their life. Use powers on the map: raise land, call rain, start a war or a romance. Save the world, or just leave, and come back to the same families later.
+- **Step in.** Let a trained world run live, for as long as you like. Click on anyone to see who they are, whom they love and hate, the story of their life, and their family tree. See kingdoms rise and fall over time. Use powers on the map: raise land, call rain, start a war or a romance. Save the world, or just leave, and come back to the same families later.
 - **Branch and compare.** Fork any checkpoint with new settings and see both learning curves side by side.
 - **Measure fairly.** Evaluations use starting positions that were never used in training, the same ones for every checkpoint.
 - **Let agents compete.** They learn by playing themselves and earlier versions of themselves. Then play any two against each other, or rate every checkpoint like chess players.

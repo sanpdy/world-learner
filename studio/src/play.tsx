@@ -253,11 +253,13 @@ function rowsOf(replay: Replay, frame: Frame): Row[] {
   });
 }
 
+/** The color of a side. */
+export const sideColor = (scene: Scene, side: number): string | undefined => scene.layers?.find(({ look }) => look === "areas")?.tiles[side]?.[1];
+
 /** The color of the side that a body belongs to. */
 function shade(scene: Scene, { kind, values }: Row): string | undefined {
   const { side, values: named } = scene.kinds[kind]!;
-  const tiles = scene.layers?.find(({ look }) => look === "areas")?.tiles;
-  return side && tiles ? tiles[values[named.findIndex(([name]) => name === side)]!]?.[1] : undefined;
+  return side ? sideColor(scene, values[named.findIndex(([name]) => name === side)]!) : undefined;
 }
 
 const HIDDEN = (scene: Scene, kind: number) => [scene.kinds[kind]!.side, scene.kinds[kind]!.look];
@@ -279,20 +281,81 @@ function rowOf(replay: Replay, frame: Frame, entity: number): Row | null {
   return { entity, kind, values: Array.from(frame.values.subarray(at * replay.width, at * replay.width + replay.scene.kinds[kind]!.values.length)) };
 }
 
-const clock = (replay: Replay, tick: number) => {
+export const clock = (replay: Replay, tick: number) => {
   const seconds = Math.floor(tick * replay.scene.seconds_per_tick);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 };
 
+/** Whether there is a family tree of bodies of this kind. */
+export const hasFamily = (scene: Scene, kind: number | undefined) => kind !== undefined && !!scene.kinds[kind]?.past?.[0].length;
+
+/** Somebody who was gone before anybody looked: only what is remembered. */
+function Gone({ replay, entity, onSelect, onFamily, onClose }: { replay: Replay; entity: number; onSelect: (entity: number) => void; onFamily: () => void; onClose: () => void }) {
+  const { scene, past } = replay;
+  const one = past.bodies.get(entity);
+  if (!one) return null;
+  const story = replay.events.filter(({ text, who, other }) => text && (who === entity || other === entity)).slice(-60).reverse();
+  const ties: [string, number[]][] = [
+    ["child of", one.parents],
+    ["married to", one.partners.map(([, who]) => who)],
+    ["children", past.children.get(entity) ?? []],
+    [scene.kinds[one.kind]!.past![2], one.leaders.map(([, who]) => who)],
+  ];
+  return (
+    <section className="about" aria-label="Selected">
+      <h2>
+        <span>
+          <i className="swatch" style={{ background: sideColor(scene, one.side) }} /> {one.name} †
+        </span>
+        {hasFamily(scene, one.kind) && <button onClick={onFamily}>Family tree</button>}
+        <button onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </h2>
+      <div className="kv">
+        <span>was there</span>
+        <span>
+          {clock(replay, one.born)} to {clock(replay, one.gone)}
+        </span>
+      </div>
+      {ties
+        .map(([name, all]) => [name, [...new Set(all)].flatMap((who) => past.bodies.get(who) ?? [])] as const)
+        .filter(([, all]) => all.length)
+        .map(([name, all]) => (
+          <div className="kv many" key={name}>
+            <span>{name}</span>
+            <span>
+              {all.map((other) => (
+                <button className="tie" key={other.entity} onClick={() => onSelect(other.entity)}>
+                  <i style={{ background: tint(name) }} /> {other.name}
+                </button>
+              ))}
+            </span>
+          </div>
+        ))}
+      {story.length > 0 && (
+        <div className="story">
+          <h3>Story</h3>
+          <div>
+            {story.map((event, i) => (
+              <Line key={`${event.tick}-${story.length - i}`} {...{ replay, event, onSelect }} besides={entity} />
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** Everything about one body: words, numbers, shares as bars, who matters to it, and its story. */
-export function About(props: { replay: Replay; frame: Frame | null; entity: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onClose: () => void }) {
-  const { replay, frame, entity, stay, onStay, onSelect, onClose } = props;
+export function About(props: { replay: Replay; frame: Frame | null; entity: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onFamily: () => void; onClose: () => void }) {
+  const { replay, frame, entity, stay, onStay, onSelect, onFamily, onClose } = props;
   const now = frame && rowOf(replay, frame, entity);
   const kept = useRef<(Row & { scene: Replay["scene"] }) | null>(null);
   if (now) kept.current = { ...now, scene: replay.scene };
   else if (kept.current?.entity !== entity) kept.current = null;
   const row = kept.current;
-  if (!row) return null;
+  if (!row) return <Gone {...{ replay, entity, onSelect, onFamily, onClose }} />;
   const { scene } = row;
   const hidden = HIDDEN(scene, row.kind);
   const all = scene.kinds[row.kind]!.values.map((value, i) => ({ value, now: row.values[i]! })).filter(({ value: [name, , , , of] }) => !hidden.includes(name) && name !== "name" && name !== "family" && !of);
@@ -309,6 +372,11 @@ export function About(props: { replay: Replay; frame: Frame | null; entity: numb
           <i className="swatch" style={{ background: shade(scene, row) }} /> {title(scene, row)}
           {!now && " †"}
         </span>
+        {hasFamily(scene, row.kind) && replay.past.bodies.has(entity) && (
+          <button onClick={onFamily} title="Parents, children, and everybody after them (G)">
+            Family tree
+          </button>
+        )}
         {now && scene.layers?.length ? (
           <button onClick={() => onStay(!stay)} aria-pressed={stay} title="Keep them in the middle of the view">
             Follow
@@ -340,7 +408,7 @@ export function About(props: { replay: Replay; frame: Frame | null; entity: numb
           <h3>Story</h3>
           <div>
             {story.map((event, i) => (
-              <Line key={`${event.tick}-${story.length - i}`} {...{ replay, event }} {...(frame ? { frame, onSelect } : {})} besides={entity} />
+              <Line key={`${event.tick}-${story.length - i}`} {...{ replay, event }} {...(frame ? { onSelect } : {})} besides={entity} />
             ))}
           </div>
         </div>
@@ -394,9 +462,11 @@ export function Sides({ replay, frame, selected, onSelect }: { replay: Replay; f
   );
 }
 
-/** One sentence about what happened. If somebody in it is still there, a click finds them. */
-function Line({ replay, event, frame, besides, onSelect }: { replay: Replay; event: SceneEvent; frame?: Frame; besides?: number; onSelect?: (entity: number) => void }) {
-  const whom = onSelect && [event.who, event.other].find((one) => one >= 0 && one !== besides && frame?.entity.includes(one));
+/** One sentence about what happened. If somebody in it is there or remembered, a click finds them. */
+export function Line({ replay, event, besides, onSelect }: { replay: Replay; event: SceneEvent; besides?: number; onSelect?: (entity: number) => void }) {
+  const there = (one: number) => !!replay.frames.at(-1)?.entity.includes(one);
+  const some = [event.who, event.other].filter((one) => one >= 0 && one !== besides);
+  const whom = onSelect && (some.find(there) ?? some.find((one) => replay.past.bodies.has(one)));
   return (
     <div className="told" data-what={event.name}>
       <small>{clock(replay, event.tick)}</small>
@@ -409,5 +479,5 @@ function Line({ replay, event, frame, besides, onSelect }: { replay: Replay; eve
 export function Chronicle({ replay, frame, onSelect }: { replay: Replay; frame: Frame | null; onSelect: (entity: number) => void }) {
   const told = replay.events.filter(({ text, small }) => text && !small).slice(-120).reverse();
   if (!told.length) return <p className="note">Nothing worth telling so far.</p>;
-  return told.map((event, i) => <Line key={`${event.tick}-${told.length - i}`} {...{ replay, event }} {...(frame ? { frame, onSelect } : {})} />);
+  return told.map((event, i) => <Line key={`${event.tick}-${told.length - i}`} {...{ replay, event }} {...(frame ? { onSelect } : {})} />);
 }

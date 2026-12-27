@@ -75,6 +75,22 @@ COVERED = "-"
 """The `Model.part` of a kind that other kinds draw already."""
 
 
+class Past(NamedTuple):
+    """What viewers remember about the entities of a kind, also when they are gone.
+
+    All of these are names of its values. The first two make a family tree.
+    """
+
+    parents: tuple[str, ...] = ()
+    """Those that name its parents. They have to be right when it appears."""
+    partner: str = ""
+    """The one that names whom it is married to, or the like."""
+    leader: str = ""
+    """The one that names who leads it, if it stands for many, such as a kingdom."""
+    size: str = ""
+    """The one that says how large it is. It is drawn over time, next to all others."""
+
+
 @dataclasses.dataclass(frozen=True)
 class Kind:
     """What entities of one sort have in common."""
@@ -94,6 +110,8 @@ class Kind:
     looks: int = 1
     model: Model | None = None
     """A 3D model to draw instead of the shapes, where there is one."""
+    past: Past | None = None
+    """What to remember about it. Without this, whoever is gone is forgotten."""
 
     def __post_init__(self) -> None:
         if self.color not in (None, *get_args(Color)):
@@ -104,6 +122,15 @@ class Kind:
                 raise ValueError(
                     f"{self.name}: {what} names {value}, which is not one of its values"
                 )
+        if self.past:
+            of = {value.name: value.of for value in self.values}
+            for name in (*self.past.parents, self.past.partner):
+                if name and of.get(name) != self.name:
+                    raise ValueError(f"{self.name}: past names {name!r}, no Value(of={self.name})")
+            if self.past.leader and not of.get(self.past.leader):
+                raise ValueError(f"{self.name}: past names {self.past.leader!r}, no Value(of=...)")
+            if self.past.size and self.past.size not in of:
+                raise ValueError(f"{self.name}: past names {self.past.size!r}, no Value")
         if self.looks < 1 or len(self.pictures) % self.looks:
             raise ValueError(f"{self.name}: {len(self.pictures)} pictures for {self.looks} looks")
 
@@ -223,6 +250,7 @@ class SceneDescription:
                     kind.get("look", ""),
                     kind.get("looks", 1),
                     _model(kind.get("model")),
+                    _past(kind.get("past")),
                 )
             )
         layers = tuple(
@@ -262,6 +290,13 @@ def _model(given: Sequence[Any] | None) -> Model | None:
         return None
     name, part, scale, turn, at = given
     return Model(name, part, scale, turn, _vector(at))
+
+
+def _past(given: Sequence[Any] | None) -> Past | None:
+    if given is None:
+        return None
+    parents, *others = given
+    return Past(tuple(parents), *others)
 
 
 def _vector(given: Sequence[float]) -> Vector:

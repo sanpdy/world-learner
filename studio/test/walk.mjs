@@ -280,6 +280,28 @@ try {
   await page.getByLabel("Selected").getByText("loved", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Follow", exact: true }).click();
   say(`somebody is found and followed: ${name}`);
+  // Parents, partners or children of somebody, and then their family in turn. Some have nobody yet.
+  await page.evaluate("document.activeElement.blur()");
+  await page.keyboard.press("g");
+  const cards = page.getByLabel("Family tree", { exact: true }).locator(".card");
+  await cards.first().waitFor();
+  must((await cards.first().innerText()).includes(name), "the tree is about whoever was picked");
+  if ((await cards.count()) > 1) {
+    const relative = (await cards.nth(1).locator("b").innerText()).replace("♛", "").trim();
+    await cards.nth(1).click();
+    await page.getByLabel("Selected").getByRole("heading", { name: relative }).waitFor();
+    await page.locator('.card[aria-pressed="true"]', { hasText: relative }).waitFor();
+  }
+  await page.waitForTimeout(400);
+  await picture("12-family");
+  await page.keyboard.press("h");
+  await page.locator(".reigns tbody tr").nth(3).waitFor();
+  await page.locator(".spread canvas").hover();
+  await page.locator(".told-then").waitFor();
+  await picture("12-ages");
+  await page.keyboard.press("Escape");
+  await page.locator(".history").waitFor({ state: "detached" });
+  say("families and kingdoms have a past");
   const map = await page.locator(".stage canvas").boundingBox();
   await button("meteor", true).click();
   await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);
@@ -308,6 +330,10 @@ try {
   await keeps.first().locator(".go").click();
   await page.locator(".columns.live .told", { hasText: told.split("\n").at(-1) }).first().waitFor({ timeout: 60_000 });
   must(!(await page.locator(".hud").innerText()).match(/tick [0-3],/), "it goes on where it was");
+  await page.keyboard.press("h");
+  await page.locator(".reigns tbody tr").nth(3).waitFor();
+  must((await page.locator(".reigns tbody td").first().innerText()) === "0:00", "and remembers how it began");
+  await page.keyboard.press("Escape");
   await button("End this world").click();
   await keeps.last().hover();
   const many = await keeps.count();
