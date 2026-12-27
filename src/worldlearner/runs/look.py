@@ -79,7 +79,8 @@ def _told(scene: SceneDescription, frames: Sequence[SceneFrame], by: str, moment
         if passed:
             count = Counter(event.name for event in passed)
             lines.append("  since then: " + ", ".join(f"{n} {c}x" for n, c in count.items()))
-            lines += [f"    {event.text}" for event in passed if event.text][-5:]
+            told = [event.text for event in passed if event.text and not event.small]
+            lines += [f"    {text}" for text in told[-5:]]
         since = index + 1
         lines += _bodies(scene, frame)
     if scene.layers:
@@ -107,6 +108,8 @@ def _bodies(scene: SceneDescription, frame: SceneFrame) -> list[str]:
 
 def _said(value: Value, number: float) -> str:
     known = value.options
+    if value.of:
+        return f"{value.name} {'nobody' if number < 0 else f'number {number:.0f}'}"
     if known and 0 <= round(number) < len(known):
         return f"{value.name} {known[round(number)]}"
     return f"{value.name} {number:.4g}"

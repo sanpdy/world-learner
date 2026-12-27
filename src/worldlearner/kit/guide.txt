@@ -49,21 +49,25 @@ acting(s)          Whose turn it is, if they do not all act at once.
 numbers(s, world)  Numbers for the screen, such as a score.
 layers(s, world)   For maps of squares: which tile each square is. See realm, which also has pictures
                    made of letters, one for each pixel.
-tell(s, world)     What just happened, in words, for the chronicle.
+tell(s, world)     What just happened, for the chronicle: ("war", "The north attacks the south"). With
+                   Told("wedding", "Ada and Finn marry", ("person", 3), ("person", 8)) it also belongs
+                   to the story of these two, and small=True keeps it out of the chronicle.
 
 
 PLAYING ALONG
 
 In Play, "Play live" lets a world go on for as long as you like, with trained agents or the players
 that come with it. Pause it, change its speed, and click on somebody to see their values. A Value with
-options, such as names, is shown in words.
+options, such as names, is shown in words. Value("friend", of="person") names another body by its
+id, or nobody with -1: a click goes there, and a line on the map shows where it is. ties.py in realm
+has families, love, hate and feuds to take from.
 
 Give a world powers, and you can change it while it runs:
 
     def flood(s, spot, dice): ...        spot is where: world, x, y and size
     super().__init__(..., powers={Power("flood", "Water everywhere", "Sky", brush=3): flood})
 
-realm has 23 of them, in powers.py.
+realm has 26 of them, in powers.py.
 
 
 DRAWING

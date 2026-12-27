@@ -19,6 +19,12 @@ Yara Yorick Zelda Zora Aldis Boreas Ciran Delphe Esme Fiora Gideon Hester Isolde
 Lucan Morwen Neve Oswin Perrin Rowan Signy Tamsin
 """
 NAMES = tuple(_NAMES.split())
+_FAMILIES = """
+Alder Ashby Barrow Birch Blackwood Brand Brook Carrow Cole Crane Dale Drake Elm Fairfax Fell Fern
+Finch Flint Frost Garrow Grove Harrow Hart Hawke Heath Holt Hunter Keane Lark Locke March Marsh
+Mercer Moss North Oakes Pike Quince Reed Rook Sable Stone Storm Swift Thorne Vale Winter Wolfe
+"""
+FAMILIES = tuple(_FAMILIES.split())
 FOLKS = ("Meadowfolk", "Woodfolk", "Hillfolk", "Dunefolk")
 TECHNIQUES = ("tools", "farming", "masonry", "iron", "sailing", "medicine")
 FOCUS = ("food", "building", "knowledge", "war")
@@ -27,6 +33,11 @@ STANCES = ("peace", "alliance", "war")
 
 (FOUNDED, FELL, WAR, PEACE, ALLIED, LEARNED, CROWNED, REVOLT, PLAGUE) = range(9)
 NEWS = ("founded", "fell", "war", "peace", "alliance", "learned", "crowned", "revolt", "plague")
+
+(BORN, WED, FRIENDS, RIVALS, WIDOWED, DIED) = range(6)
+DEEDS = ("born", "wedding", "friends", "rivals", "widowed", "died")
+(FEUD, TRUCE, ENDED) = range(3)
+SAGAS = ("feud", "truce", "ended")
 
 
 def sentence(news: int, who: str, other: str, technique: str, person: str) -> str:
@@ -37,7 +48,29 @@ def sentence(news: int, who: str, other: str, technique: str, person: str) -> st
         f"{who} and {other} make peace",
         f"{who} and {other} become allies",
         f"{who} learns {technique}",
-        f"{person} is crowned in {who}",
+        f"{person} inherits the crown of {who}"
+        if other
+        else f"{person} is crowned in {who}, the first of a new house",
         f"{who} breaks away from {other}",
         f"A plague breaks out in {who}",
     )[news]
+
+
+def deed(what: int, who: str, other: str, second: str) -> str:
+    """`second` is the other parent of a child, if there is one."""
+    return (
+        f"{who} is born to {other}" + (f" and {second}" if second else ""),
+        f"{who} and {other} marry",
+        f"{who} becomes friends with {other}",
+        f"{who} cannot stand {other} any more",
+        f"{who} loses {other}",
+        f"{who} is killed by {other}" if other else f"{who} dies",
+    )[what]
+
+
+def saga(what: int, family: str, other: str) -> str:
+    return (
+        f"A feud begins between the families {family} and {other}",
+        f"The families {family} and {other} end their feud",
+        f"The family {family} dies out",
+    )[what]

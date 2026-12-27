@@ -3,6 +3,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Land } from "./land";
+import { Links, linksOf, tint } from "./links";
 import { hourAt, type Hour } from "./life";
 import { Models, type Stance, type Wardrobe } from "./models";
 import { PixelMap } from "./pixels";
@@ -157,6 +158,10 @@ export class Viewport {
   private pointer: { x: number; y: number } | null = null;
   private used: { x: number; y: number; time: number } | null = null;
   private selected: number | null = null;
+  private stay = false;
+  /** Where the selected body is, if it is there. */
+  private held: T.Vector3 | null = null;
+  private readonly links = new Links();
   private readonly circle = new T.Mesh(new T.RingGeometry(0.93, 1, 64), new T.MeshBasicMaterial({ color: "#fff4d6", transparent: true, opacity: 0.8, depthTest: false }));
   private readonly corners = new T.LineSegments(brackets(), new T.LineBasicMaterial({ color: "#ffd873", depthTest: false }));
   /** For a world that goes on: ticks per second, and between one frame and the next. */
@@ -230,7 +235,7 @@ export class Viewport {
     this.sky.frustumCulled = false;
     this.sky.renderOrder = -1;
     this.circle.renderOrder = this.corners.renderOrder = 9;
-    this.stage.add(this.floor, ...this.rings, this.circle, this.corners);
+    this.stage.add(this.floor, ...this.rings, this.circle, this.corners, this.links.mesh);
     this.listen();
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.addEventListener("change", () => this.wake());
@@ -249,9 +254,9 @@ export class Viewport {
     this.wake();
   }
 
-  /** Mark a body and stay with it. */
-  select(entity: number | null) {
-    this.selected = entity;
+  /** Mark a body, and with `stay` keep it in the middle. */
+  select(entity: number | null, stay = false) {
+    [this.selected, this.stay] = [entity, stay];
     this.wake();
   }
 
@@ -262,7 +267,8 @@ export class Viewport {
     const [x, y] = [this.now!.position[i * 3]!, this.now!.position[i * 3 + 1]!];
     const target = new T.Vector3(x, y, this.land ? this.land.heightAt(x, y) : this.controls.target.z);
     const way = this.camera.position.clone().sub(this.controls.target);
-    if (this.land && way.length() > 24) way.setLength(24);
+    const near = this.land ? 24 : this.size * 0.75;
+    if (way.length() > near) way.setLength(near);
     this.trip = { began: performance.now(), from: this.controls.target.clone(), to: target, eye: this.camera.position.clone(), end: target.clone().add(way) };
     this.wake();
   }
@@ -646,6 +652,14 @@ export class Viewport {
     const hour = hourAt(Math.max(0, this.time), this.days);
     const shown = this.place(hour.dark);
     if (shown) this.moveAlong(shown, passed * this.speed);
+    if (this.stay && this.held && !this.trip) {
+      // Smoothly, whatever the pace of the world is.
+      const by = P2.copy(this.held).sub(this.controls.target).multiplyScalar(isFinite(passed) ? 1 - Math.exp(-4 * passed) : 1);
+      if (!this.land) by.z = 0;
+      this.camera.position.add(by);
+      this.controls.target.add(by);
+      this.controls.update();
+    }
     if (this.sky.visible) this.sky.position.copy(this.camera.position);
     if (this.trip) {
       const { began: left, from, to, eye, end } = this.trip;
@@ -750,6 +764,8 @@ export class Viewport {
     const used = this.parts.map(() => 0);
     this.now = a;
     this.corners.visible = false;
+    this.held = null;
+    this.links.begin();
     this.pixels?.begin(a.cells, scene.layers && this.replay.live ? performance.now() / 1000 : Math.max(0, this.time));
     this.land?.begin(a.cells, Math.max(0, this.time), dark);
     this.models?.begin(Math.max(0, this.time));
@@ -774,6 +790,8 @@ export class Viewport {
         this.corners.scale.setScalar(this.map ? 0.75 : this.size * 0.05);
         if (!this.pixels) this.corners.quaternion.copy(this.camera.quaternion);
         else this.corners.quaternion.identity();
+        this.held = this.corners.position.clone();
+        this.tie(a, b, i, part, later);
       }
       const looks = scene.kinds[a.kind[i]!]!;
       if (this.map && looks.pictures?.length) {
@@ -785,7 +803,7 @@ export class Viewport {
         if (this.land) {
           const act = doing(looks, a.values, i * width);
           this.above(a, i, P);
-          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0, act, act === "fight" ? this.foe(a, i, looks, side) : undefined, sick(looks, a.values, i * width));
+          this.land.add(a.kind[i]!, a.entity[i]!, P, side, look, walks ? x / lasts : 0, walks ? y / lasts : 0, act, act === "fight" || act === "talk" ? this.beside(a, i, looks, act === "fight" ? side : null) : undefined, sick(looks, a.values, i * width));
           continue;
         }
         this.map.add(a.kind[i]!, P.x, P.y, P.z, side, look, walks ? performance.now() / 130 + a.entity[i]! : -1, walks ? x < 0 : a.entity[i]! % 2 === 0);
@@ -813,6 +831,7 @@ export class Viewport {
     this.pixels?.end();
     this.land?.end();
     this.models?.end();
+    this.links.end();
     this.circle.visible = this.brush !== null && this.brush >= 0 && !!this.pointer;
     if (this.circle.visible) {
       const side = scene.dimensions === 2 && scene.seen_from !== "above";
@@ -834,15 +853,36 @@ export class Viewport {
     return a;
   }
 
-  /** Where the closest one of another side is, seen from this body. */
-  private foe(frame: Frame, i: number, kind: Kind, side: number): number | undefined {
+  /** Lines from a body to all others that its values name. */
+  private tie(a: Frame, b: Frame, i: number, part: number, later: Map<number, number> | null) {
+    const { scene, width } = this.replay!;
+    const from = this.held!.clone();
+    for (const { name, at } of linksOf(scene.kinds[a.kind[i]!]!)) {
+      const other = a.values[i * width + at]!;
+      const k = other < 0 ? -1 : a.entity.indexOf(other);
+      if (k < 0) continue;
+      const to = new T.Vector3().fromArray(a.position, k * 3);
+      const j = later ? (later.get(other) ?? -1) : k;
+      if (j >= 0) to.lerp(new T.Vector3().fromArray(b.position, j * 3), part);
+      if (this.land) {
+        this.above(a, k, to);
+        to.z += 0.45;
+      } else if (this.pixels) to.set(to.x, to.y + 0.35, 3);
+      const size = this.map ? (this.land ? 0.075 : 0.13) : this.size * 0.004;
+      this.links.add(from, to, tint(name), size, this.land ? 0.22 : this.pixels ? 0 : 0.1, performance.now() / 1000);
+    }
+  }
+
+  /** Where the closest one beside a body is, seen from it. With `side`, rather one of another side. */
+  private beside(frame: Frame, i: number, kind: Kind, side: number | null): number | undefined {
     const at = kind.values.findIndex(([name]) => name === kind.side);
     const { width } = this.replay!;
     let [best, toward] = [4, undefined as number | undefined];
     for (let k = 0; k < frame.entity.length; k++) {
-      if (frame.kind[k] !== frame.kind[i] || at < 0 || frame.values[k * width + at] === side) continue;
+      if (k === i || frame.kind[k] !== frame.kind[i]) continue;
       const [x, y] = [frame.position[k * 3]! - frame.position[i * 3]!, frame.position[k * 3 + 1]! - frame.position[i * 3 + 1]!];
-      const far = x * x + y * y;
+      const own = side !== null && at >= 0 && frame.values[k * width + at] === side;
+      const far = x * x + y * y + (own ? 2 : 0);
       if (far < best) [best, toward] = [far, Math.atan2(y, x)];
     }
     return toward;

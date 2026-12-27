@@ -213,6 +213,18 @@ dialog .kv { grid-template-columns: minmax(0, 1fr) auto; }
 .told { display: flex; gap: 10px; padding: 2px 10px 2px 0; }
 .told small { width: 38px; flex: none; text-align: end; }
 .told[data-what="war"] span, .told[data-what="fell"] span, .told[data-what="revolt"] span { color: #e58a9b; }
+.told[data-what="feud"] > :last-child, .told[data-what="murder"] > :last-child, .told[data-what="war"] button, .told[data-what="fell"] button, .told[data-what="revolt"] button { color: #e58a9b; }
+.told[data-what="wedding"] > :last-child, .told[data-what="truce"] > :last-child { color: #f3b4c1; }
+.told[data-what="learned"] button, .told[data-what="founded"] button, .told[data-what="crowned"] > :last-child { color: var(--gold); }
+.told button { height: auto; min-height: 0; padding: 0; border: 0; background: none; text-align: start; white-space: normal; font: inherit; color: inherit; }
+.told button:hover { text-decoration: underline; }
+.about h2 button[aria-pressed="true"] { background: var(--sel); border-color: var(--red2); }
+.tie { justify-self: start; height: auto; padding: 1px 0; border: 0; background: none; color: var(--tx); text-align: start; }
+.tie:hover { text-decoration: underline; }
+.tie i { display: inline-block; width: 7px; height: 7px; margin-right: 3px; border-radius: 50%; }
+.story { padding: 4px 10px 8px; }
+.story > div { max-height: 168px; overflow: auto; }
+.story h3 { margin: 6px 0 2px; font-size: 11px; font-weight: 600; color: var(--dim); }
 .told[data-what="learned"] span, .told[data-what="founded"] span { color: var(--gold); }
 
 /* Experiments and assistants */

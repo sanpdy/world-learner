@@ -38,7 +38,7 @@ STRONG, CLEVER, HARDY, SWIFT, FIERCE = range(5)  # what people are born with
 FARMING, CRAFT, FIGHTING, KNOWLEDGE = range(4)  # what they get better at
 TOOLS, TILLAGE, MASONRY, IRON, SAILING, MEDICINE = range(6)  # what kingdoms know
 PEACE, ALLIANCE, WAR = range(3)
-HUNGER, AGING, WARS, DISASTERS = range(4)  # the laws of this world, which can be switched off
+HUNGER, AGING, WARS, DISASTERS, FEUDS = range(5)  # laws, which can be switched off
 CLOUD, LIGHTNING, METEOR, BLAST = range(1, 5)
 
 ROOM = 5  # people for each house, and for the hall
@@ -50,7 +50,7 @@ SHARED = 4  # maps that are the same for all: trees, bushes, rocks and deer
 class State:
     clock: Tensor
     law: Tensor
-    """`[worlds, 4]`: whether there is hunger, old age, war and disaster."""
+    """`[worlds, 5]`: whether there is hunger, old age, war, disaster and feuds."""
 
     # The map, `[worlds, squares]`
     ground: Tensor
@@ -89,6 +89,26 @@ class State:
     """Ticks until somebody is well again, or below 0 until they can fall ill again."""
     doing: Tensor
 
+    # Ties between people. Whom something is about is the place of that person, or -1 for nobody.
+    family: Tensor
+    """Which of `words.FAMILIES`."""
+    spouse: Tensor
+    parents: Tensor
+    """`[worlds, people, 2]`, as long as they live."""
+    bond: Tensor
+    """`[worlds, people, people]`: how much the first cares for the second, from -1 to 1."""
+    joy: Tensor
+    """How well somebody is loved, from 0 to 1."""
+    mood: Tensor
+    """For how many ticks it shows that somebody is in love."""
+    deeds: Tensor
+    """`[worlds, sorts of deeds, people]`: 0 for none, or 1 more than whom it is about."""
+    feud: Tensor
+    """`[worlds, families, families]`: how much blood is between them, from 0 to 1."""
+    feuding: Tensor
+    saga: Tensor
+    """`[worlds, sorts of sagas, families]`: as in `deeds`, about families."""
+
     # Kingdoms, `[worlds, kingdoms]`
     hall: Tensor
     """How much is left of each hall, from 1 to 0, or below 0 where there is no kingdom."""
@@ -99,6 +119,8 @@ class State:
     title: Tensor
     king: Tensor
     """Which of the people rules."""
+    house: Tensor
+    """Which family does."""
     stock: Tensor
     """`[worlds, kingdoms, 3]`: food, wood and stone."""
     knows: Tensor

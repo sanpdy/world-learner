@@ -43,6 +43,8 @@ class Value(NamedTuple):
     high: float = 1.0
     options: tuple[str, ...] = ()
     """What the numbers 0, 1, 2, ... mean, if they stand for words, such as names."""
+    of: str = ""
+    """The number names another entity of this kind, such as a friend, or is -1 for nobody."""
 
 
 type Picture = tuple[str, ...]
@@ -175,6 +177,10 @@ class SceneDescription:
                     raise ValueError(f"a picture of {name} has rows of different lengths")
                 if unknown := set("".join(picture)) - {".", "1", "2"} - set(self.colors):
                     raise ValueError(f"a picture of {name} uses {sorted(unknown)}, without colors")
+        for kind in self.kinds:
+            for value in kind.values:
+                if value.of and value.of not in {other.name for other in self.kinds}:
+                    raise ValueError(f"{kind.name}: {value.name} names a {value.of}, but no Kind")
         if self.follow and self.follow not in {kind.name for kind in self.kinds}:
             raise ValueError(f"follow: there is no Kind {self.follow}")
         if self.ground not in get_args(Ground):
@@ -271,6 +277,8 @@ class SceneEvent(NamedTuple):
     who: int = NOBODY
     other: int = NOBODY
     text: str = ""
+    small: bool = False
+    """It matters only to those who follow `who` or `other`."""
 
 
 @dataclasses.dataclass(frozen=True)

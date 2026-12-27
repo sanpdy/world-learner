@@ -272,6 +272,14 @@ try {
   await button("meteor", true).waitFor({ timeout: 60_000 });
   await page.locator(".sides tbody tr").first().click();
   await page.getByLabel("Selected").getByText("ruled by").waitFor();
+  // From a kingdom to whoever rules it, whose life has a story.
+  const ruler = page.locator(".about .tie").first();
+  const name = (await ruler.innerText()).trim();
+  await ruler.click();
+  await page.getByLabel("Selected").getByRole("heading", { name }).waitFor();
+  await page.getByLabel("Selected").getByText("loved", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Follow", exact: true }).click();
+  say(`somebody is found and followed: ${name}`);
   const map = await page.locator(".stage canvas").boundingBox();
   await button("meteor", true).click();
   await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2);

@@ -35,6 +35,20 @@ class Happened(NamedTuple):
     """`[worlds]`: the simulation broke down. The episode ends, and nothing is learned from it."""
 
 
+class Told(NamedTuple):
+    """Something worth telling. Without more than the first two, a plain pair does as well."""
+
+    what: str
+    """What sort of news it is, such as wedding."""
+    text: str
+    who: tuple[str, int] | None = None
+    """Whom it is about: the kind and the id of a `Body`. The Studio then shows it in the story of
+    that body, and finds it with a click."""
+    other: tuple[str, int] | None = None
+    small: bool = False
+    """It matters only to those who follow the life of `who` or `other`."""
+
+
 class Body(NamedTuple):
     """One thing to draw. An agent is the body whose kind is its group and whose id is its slot."""
 
@@ -202,8 +216,11 @@ class TickWorld[S](ABC):
         """The scene's `numbers`, such as the score."""
         return ()
 
-    def tell(self, s: S, world: int) -> Sequence[tuple[str, str]]:
-        """What was worth telling in the last tick: what sort of news it is, and a sentence."""
+    def tell(self, s: S, world: int) -> Sequence[tuple[str, str] | Told]:
+        """What was worth telling in the last tick: what sort of news it is, and a sentence.
+
+        With `Told`, also whom it is about.
+        """
         return ()
 
     def layers(self, s: S, world: int) -> Sequence[Tensor]:
@@ -462,6 +479,11 @@ class _Scene:
         self._kinds = {kind.name: i for i, kind in enumerate(description.kinds)}
         if missing := set(groups) - set(self._kinds):
             raise ValueError(f"the scene has no Kind for the agents {', '.join(sorted(missing))}")
+        self._links = [
+            [(place, value.of) for place, value in enumerate(kind.values) if value.of]
+            for kind in description.kinds
+        ]
+        """For each kind, which of its values name another body, and of which kind."""
         self._frames: list[tuple[int, SceneFrame]] = []
 
     def watch(self, worlds: Sequence[int]) -> None:
@@ -498,11 +520,19 @@ class _Scene:
         here: Mapping[str, Sequence[int]],
         known: Mapping[str, Sequence[int]],
         layers: Sequence[Tensor] = (),
-        told: Sequence[tuple[str, str]] = (),
+        told: Sequence[tuple[str, str] | Told] = (),
     ) -> None:
         """`here` holds the agents in their slots, and `known` also those who died in this tick."""
         if unknown := {b.kind for b in bodies} - set(self._kinds):
             raise ValueError(f"draw(): the scene has no Kind {', '.join(sorted(unknown))}")
+
+        def find(kind: str, number: int, among: Mapping[str, Sequence[int]]) -> int:
+            """The entity of a body, or NOBODY if there is none."""
+            if number < 0:
+                return NOBODY
+            who = among[kind][number] if kind in among else number
+            return NOBODY if who == EMPTY else self._entity(kind, who)
+
         entity: list[int] = []
         for body in bodies:
             number = here[body.kind][body.id] if body.kind in here else body.id
@@ -517,7 +547,13 @@ class _Scene:
                     f"draw(): {body.kind} has {len(body.values)} values, its Kind has {expected}"
                 )
             values[row, : len(body.values)] = body.values
-        events = [SceneEvent(tick, name, text=text) for name, text in told]
+            for place, kind in self._links[self._kinds[body.kind]]:
+                values[row, place] = find(kind, int(body.values[place]), here)
+        events: list[SceneEvent] = []
+        for given in told:
+            one = given if isinstance(given, Told) else Told(*given)
+            who, other = (find(*w, known) if w else NOBODY for w in (one.who, one.other))
+            events.append(SceneEvent(tick, one.what, who, other, one.text, one.small))
         for group, named in happened.items():
             for name, mask in named.items():
                 for slot in cast("list[int]", mask[world].nonzero()[:, 0].tolist()):

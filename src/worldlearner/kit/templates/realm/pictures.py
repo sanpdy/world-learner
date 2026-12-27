@@ -155,6 +155,7 @@ def _people() -> tuple[Picture, ...]:
 
 PERSON = _people()
 WORKER, ARMED, CHILD, BOAT = 0, 1, 2, 3 * len(_FOLKS)
+HEART = ((".bb.bb.", "bxbbbbB", "bbbbbbB", ".bbbbB.", "..bbB..", "...B..."),)
 CROWN = (("y..h..y", "yY.y.Yy", "yyyhyyy", "Yb1y1bY", "YYYYYYY"),)
 
 # Animals ----------------------------------------------------------------------------------------
@@ -729,6 +730,32 @@ _DOVE = (
     "........lL..",
 )
 ICONS = {
+    "romance": (
+        "...........",
+        "..bb...bb..",
+        ".bxbb.bbbb.",
+        ".bxbbbbbbB.",
+        ".bbbbbbbbB.",
+        ".bbbbbbbbB.",
+        "..bbbbbbB..",
+        "...bbbbB...",
+        "....bbB....",
+        ".....B.....",
+        "...........",
+    ),
+    "feud": (
+        "x.........x",
+        "xi.......ix",
+        ".xi.....ix.",
+        "..xi...ix..",
+        "...xi.ix...",
+        "....xix....",
+        "Y..ixbxi..Y",
+        ".YixbbBxiY.",
+        "..YbbbBBY..",
+        ".W.YbBBY.W.",
+        "W...YYY...W",
+    ),
     "raise": (
         ".....F.....",
         "....FFF....",

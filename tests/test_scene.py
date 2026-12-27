@@ -57,7 +57,9 @@ def town(tick: int, *, final: bool = False) -> SceneFrame:
         rotation=turn.astype(np.float32),
         values=np.stack([people / 1000, people % 99], 1).astype(np.float32),
         numbers=np.array([tick / 10], np.float32),
-        events=(SceneEvent(tick, "born", tick, text="héllo"),) if tick % 5 == 0 else (),
+        events=(SceneEvent(tick, "born", tick, text="héllo", small=tick % 2 == 0),)
+        if tick % 5 == 0
+        else (),
         final=final,
     )
 
@@ -305,3 +307,10 @@ def test_maps_that_do_not_fit_are_refused() -> None:
         dataclasses.replace(ISLAND, seen_from="side")
     with pytest.raises(ValueError, match="which is not one of its values"):
         Kind("person", side="land")
+
+
+def test_a_value_can_only_name_kinds_that_exist() -> None:
+    friend = Value("friend", of="fox")
+    Kind("fox", values=(friend,))
+    with pytest.raises(ValueError, match="hare: friend names a fox, but no Kind"):
+        SceneDescription(2, 0.1, (0, 0, 0), (1, 1, 1), (Kind("hare", values=(friend,)),))

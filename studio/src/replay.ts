@@ -1,7 +1,8 @@
 /** Reads .wlreplay files. The format is described in src/worldlearner/scene/replay.py. */
 
 export type Shape = [form: "box" | "sphere" | "capsule" | "cylinder", size: number[], position: number[]];
-export type Value = [name: string, low: number, high: number, options?: string[]];
+/** With `of`, the number is the entity of another body of that kind, or -1. */
+export type Value = [name: string, low: number, high: number, options?: string[], of?: string];
 
 /** Rows of letters. See `SceneDescription.colors`. */
 export type Picture = string[];
@@ -48,6 +49,8 @@ export interface SceneEvent {
   who: number;
   other: number;
   text: string;
+  /** It matters only to those who follow `who` or `other`. */
+  small: boolean;
 }
 
 export interface Frame {
@@ -158,7 +161,7 @@ export async function readLive(stream: ReadableStream<Uint8Array>, onStart: (rep
       } else if (kind === "TICK" && replay) {
         addBlock(body, replay.scene, replay.width, replay.frames, replay.events);
         if (replay.frames.length > 90) replay.frames.splice(0, 30);
-        if (replay.events.length > 3000) replay.events.splice(0, 1000);
+        if (replay.events.length > 20000) replay.events.splice(0, 5000);
         onFrames();
       }
     }
@@ -170,7 +173,7 @@ function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[
   const length = new DataView(body).getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(body, 4, length))) as {
     frames: [tick: number, count: number, final: number][];
-    events: [frame: number, name: string, who: number, other: number, text: string][];
+    events: [frame: number, name: string, who: number, other: number, text: string, small?: boolean][];
   };
   const total = head.frames.reduce((sum, [, count]) => sum + count, 0);
   let at = 4 + length;
@@ -203,6 +206,6 @@ function addBlock(body: ArrayBuffer, scene: Scene, width: number, frames: Frame[
     });
     from = to;
   });
-  for (const [frame, name, who, other, said] of head.events)
-    events.push({ tick: head.frames[frame]![0], name, who, other, text: said });
+  for (const [frame, name, who, other, said, small = false] of head.events)
+    events.push({ tick: head.frames[frame]![0], name, who, other, text: said, small });
 }

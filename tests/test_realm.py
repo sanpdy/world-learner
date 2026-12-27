@@ -19,6 +19,7 @@ from worldlearner.scene import Replay
 
 HOUSE, HALL = 10, 11
 BUILD, PLOW, FIGHT, STUDY = 11, 12, 13, 14
+TALK = 16
 
 
 def kingdoms(place: Path, worlds: int, **settings: Any) -> Any:
@@ -74,6 +75,14 @@ def test_the_kingdoms_keep_count_of_everything(tmp_path: Path) -> None:
         for shares in (s.gifts, s.skills, s.loyalty, s.fed):
             assert bool(((shares >= 0) & (shares <= 1)).all())
         assert bool((s.relation == s.relation.mT).all())
+        # Marriages hold on both sides, and nobody is tied to the dead.
+        slots, wed = torch.arange(80), s.spouse >= 0
+        assert not bool((wed & ~s.alive).any())
+        assert bool((s.spouse.gather(1, s.spouse.clamp(min=0)) == slots)[wed].all())
+        tied = torch.cat([s.spouse, s.parents.flatten(1)], 1)
+        assert bool(s.alive.gather(1, tied.clamp(min=0))[tied >= 0].all())
+        assert not bool((s.bond != 0)[~s.alive].any() or (s.bond.mT != 0)[~s.alive].any())
+        assert bool((s.bond.abs() <= 1).all() and (s.feud == s.feud.mT).all())
         born += int((first & on[:, None]).sum())
         killed += int((alive & ~s.alive & on[:, None]).sum())
     assert born > 20 and killed > 20
@@ -106,7 +115,7 @@ def test_a_kingdom_without_a_hall_belongs_to_the_winner(tmp_path: Path) -> None:
     paid = step.outcome["ruler"].reward_terms[0]
     assert float(paid[1, terms["ruler"].index("won")]) > 0
     assert float(paid[0, terms["ruler"].index("fell")]) < 0
-    told = " ".join(text for _, text in env.tell(after, 0))
+    told = " ".join(one.text for one in env.tell(after, 0))
     assert "falls to" in told
 
 
@@ -166,6 +175,85 @@ def test_children_take_after_their_parents(tmp_path: Path) -> None:
     assert float(gifts[[0, 2, 4]].min()) > 0.75 and float(gifts[[1, 3]].max()) < 0.25
 
 
+def alone(env: Any, *families: int) -> Any:
+    """Grown people of these families and nobody else, all on one square of their kingdom."""
+    s, count = env._state, len(families)
+    s.alive[:] = torch.arange(80) < count
+    s.family[0, :count] = torch.tensor(families)
+    s.side[:], s.at[:], s.age[:], s.lifespan[:] = 1, s.seat[0, 0], 400, 5000
+    s.spouse[:], s.parents[:], s.bond[:], s.gifts[:] = -1, -1, 0, 0.5
+    s.name[0, :count] = torch.arange(count)
+    s.king[:], s.house[:] = 0, families[0]
+    s.health[:], s.fed[:] = 1, 1
+    return s
+
+
+def test_two_who_like_each_other_marry_and_end_a_feud(tmp_path: Path) -> None:
+    env = kingdoms(tmp_path, 1, kingdoms=1, animals=0)
+    s = alone(env, 3, 7, 7)
+    s.bond[0, 0, 1] = s.bond[0, 1, 0] = 0.9
+    s.bond[0, 1, 2] = s.bond[0, 2, 1] = 0.9  # but these two are of one family
+    s.feud[0, 3, 7] = s.feud[0, 7, 3] = 0.65
+    env.scene().watch([0])
+    act = rest(env)
+    act["person"]["do"][0, :3] = TALK
+    env.step(act)
+    s = env._state
+    assert s.spouse[0, :3].tolist() == [1, 0, -1]
+    assert float(s.feud[0, 3, 7]) < 0.2
+    # The Studio learns who it is about, and who belongs to whom.
+    ((_, frame),) = env.scene().frames()
+    wedding = next(event for event in frame.events if event.name == "wedding")
+    assert wedding.who in frame.entity and wedding.other in frame.entity
+    assert "marry" in wedding.text and not wedding.small  # one of them is the ruler
+    kinds = env.scene().description.kinds
+    married = [value.name for value in kinds[0].values].index("married to")
+    of = {int(e): float(v[married]) for e, v in zip(frame.entity, frame.values, strict=True)}
+    assert of[wedding.who] == wedding.other and of[wedding.other] == wedding.who
+    rows = zip(frame.entity, frame.kind, frame.values, strict=True)
+    assert [float(v[married]) for e, k, v in rows if k == 0 and e not in wedding[2:4]] == [-1]
+
+
+def test_murder_is_not_forgiven(tmp_path: Path) -> None:
+    env = kingdoms(tmp_path, 1, kingdoms=1, animals=0)
+    s = alone(env, 3, 7, 7, 9)
+    killer, victim, kin, stranger = range(4)
+    s.bond[0, killer, victim] = -0.9
+    s.bond[0, kin, victim] = 0.8
+    s.health[0, victim] = 0.01
+    act = rest(env)
+    act["person"]["do"][0, killer] = FIGHT
+    assert bool(env.known.can[0, stranger, FIGHT]) is False
+    env.step(act)
+    s = env._state
+    assert not bool(s.alive[0, victim]) and bool(s.alive[0, kin])
+    assert float(s.bond[0, kin, killer]) < -0.6 and float(s.bond[0, stranger, killer]) > -0.1
+    assert bool(s.feuding[0, 3, 7]) and bool(s.feuding[0, 7, 3]) and not bool(s.feuding[0, 3, 9])
+    told = env.tell(s, 0)
+    assert any(one.what == "murder" and not one.small for one in told)
+    assert any("feud begins" in one.text for one in told)
+    assert bool(env.known.can[0, kin, FIGHT]) and not bool(env.known.can[0, kin, TALK - 1])
+
+
+def test_crowns_are_inherited(tmp_path: Path) -> None:
+    env = kingdoms(tmp_path, 1, kingdoms=1, animals=0)
+    s = alone(env, 3, 7, 3, 7)
+    king, wise, cousin, child = range(4)
+    s.gifts[0, wise, 1] = s.skills[0, wise, 3] = 1.0
+    s.parents[0, child, 0] = king
+    s.health[0, king] = -1.0
+    env.step(rest(env))
+    assert int(env._state.king[0, 0]) == child
+    env._state.health[0, child] = -1.0
+    env._state.house[0, 0] = 3
+    env.step(rest(env))
+    assert int(env._state.king[0, 0]) == cousin
+    env._state.health[0, cousin] = -1.0
+    env.step(rest(env))
+    assert int(env._state.king[0, 0]) == wise
+    assert "first of a new house" in str(env.tell(env._state, 0))
+
+
 def test_allies_help_who_is_attacked_and_peace_needs_both(tmp_path: Path) -> None:
     env = kingdoms(tmp_path, 1, kingdoms=3)
     s = env._state
@@ -200,7 +288,10 @@ def test_whoever_is_unhappy_may_leave(tmp_path: Path) -> None:
             break
     s = env._state
     assert int((s.hall > 0).sum()) == 2
-    assert len(set(s.side[0, :20].tolist())) == 1 and int(s.side[0, 0]) != int(s.side[0, 30])
+    # All of them go but one: whoever rules has nobody to break away from.
+    ruler, sides = int(s.king[0, 0]), s.side[0].tolist()
+    left = {side for slot, side in enumerate(sides[:20]) if slot != ruler}
+    assert len(left) == 1 and left != {sides[30]} and sides[ruler] == sides[30]
     assert int(s.relation[0, 0, 1]) == 2  # nobody lets them go in peace
 
 
@@ -245,6 +336,12 @@ def test_powers_do_what_they_say(tmp_path: Path) -> None:
         s = use("raise", sea, 1)
     assert int(s.ground[0, sea]) == 3
     home = int(s.seat[0, 0])
+    s = use("romance", home, 3)
+    who = ((s.at[0] == home) & s.alive[0]).nonzero()[:2, 0].tolist()
+    assert float(s.bond[0, who[0], who[1]]) > 0.5
+    use("feud", home, 6)
+    env.step(rest(env))
+    assert bool(env._state.feuding.any())
     assert int(use("war", home, 1).relation[0, 0, 1]) == 2
     assert int(use("peace", home, 1).relation[0, 0, 1]) == 0
     here = s.alive[0] & (s.at[0] == home)

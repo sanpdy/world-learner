@@ -7,7 +7,8 @@ description of the scene, and `about`. Every other block holds up to FRAMES_PER_
     the length of the JSON as an unsigned 32-bit number
     JSON, padded with spaces to a multiple of 4 bytes:
         frames: [tick, number of entities, 1 if final] for each frame
-        events: [index of the frame, name, who, other, text] for each event
+        events: [index of the frame, name, who, other, text] for each event, and true after that
+            if it is a small one
     then each array for all frames together: entity, kind, position, rotation, values, numbers
 
 If the scene has layers, their cells follow, with one byte each. Every frame after the first one in
@@ -88,7 +89,11 @@ class Recording:
         head = json.dumps(
             {
                 "frames": [[f.tick, len(f.entity), int(f.final)] for f in frames],
-                "events": [[i, *event[1:]] for i, f in enumerate(frames) for event in f.events],
+                "events": [
+                    [i, *(event[1:] if event.small else event[1:-1])]
+                    for i, f in enumerate(frames)
+                    for event in f.events
+                ],
             }
         ).encode()
         head += b" " * (-len(head) % 4)

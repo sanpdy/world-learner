@@ -3,6 +3,7 @@
 What to find where, and all of it is yours to change:
 
     world.py      this file: what people see, do and are paid for, and the settings in `make`
+    ties.py       families, love, friendship, hate and feuds
     politics.py   rulers: war, peace and alliance, discoveries, loyalty, revolts, conquest
     nature.py     plants, animals, weather, fire and disease
     powers.py     what you can do to the island yourself while you watch it live
@@ -16,9 +17,14 @@ they also eat. They build houses, which claim the land around them, and plow fie
 strong, clever, hardy, swift or fierce, as their parents were, and gets better at what they do:
 farming, craft, fighting and knowledge. What is studied leads to new techniques for all.
 
-Each kingdom has a ruler, who decides what counts most, how much is eaten, what is studied, and who
-is a friend or an enemy. Fierce rulers are rewarded for conquering, and the others for a kingdom
-that grows in peace. People who are unhappy with it may break away.
+They also grow fond of each other, or cannot stand each other. Couples marry and have children, who
+carry on the name of a family. Whoever is killed is avenged, and feuds between families last for
+generations, unless two of them fall in love.
+
+Each kingdom has a ruler, whose children inherit the crown. The ruler decides what counts most, how
+much is eaten, what is studied, and who is a friend or an enemy. Fierce rulers are rewarded for
+conquering, and the others for a kingdom that grows in peace. People who are unhappy with it may
+break away.
 
 Nobody tells them how. All people share one policy and all rulers another, and each chooses for
 itself from what it knows. Both learn at the same time.
@@ -38,10 +44,10 @@ from torch.nn import functional as F
 
 from worldlearner.core import Between, Discrete, Field, GroupSpec, Tensors
 from worldlearner.kit.blocks import newcomers
-from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld, best_device
+from worldlearner.kit.ticks import Body, Dice, Happened, TickWorld, Told, best_device
 from worldlearner.scene import Kind, Layer, SceneDescription, Tile, Value
 
-from . import maps, nature, pictures, politics, words
+from . import maps, nature, pictures, politics, ties, words
 from .maps import (
     BARE,
     BEACH,
@@ -124,9 +130,9 @@ SIEGE = 0.012  # of a hall per tick and person
 
 # What people can do. The first ones say where to go, one square per tick.
 PLACES = ("home", "woods", "berries", "rocks", "game", "harvest", "site", "enemy")
-OPTIONS = ("rest", *PLACES, "wander", "gather", "build", "plow", "fight", "study")
+OPTIONS = ("rest", *PLACES, "wander", "gather", "build", "plow", "fight", "study", "visit", "talk")
 (REST, HOME, WOODS, BERRIES, ROCKS, GAME, HARVEST, SITE, ENEMY) = range(9)
-(WANDER, GATHER, BUILD, PLOW, FIGHT, STUDY) = range(9, 15)
+(WANDER, GATHER, BUILD, PLOW, FIGHT, STUDY, VISIT, TALK) = range(9, 17)
 GOODS = ("nothing", "food", "wood", "stone")
 
 PEOPLE_PAID = (
@@ -135,6 +141,9 @@ PEOPLE_PAID = (
     "plowed",
     "learned",
     "children",
+    "friends",
+    "married",
+    "avenged",
     "marched",
     "fought",
     "won",
@@ -155,6 +164,7 @@ def make(
     growth: Annotated[float, Between(0, 10)] = 1.0,
     war: bool = True,
     disasters: bool = True,
+    feuds: bool = True,
     device: Literal["auto", "cpu", "cuda"] = "auto",
 ) -> "Realm":
     """Everything after `worlds` appears as a setting in the Studio.
@@ -162,7 +172,7 @@ def make(
     At most `people` live on the island at once. It starts with some `kingdoms`, and there can be
     twice as many. `growth` is how fast plants regrow.
     """
-    laws = (True, True, war, disasters)
+    laws = (True, True, war, disasters, feuds)
     size = (rows, columns)
     return Realm(worlds, kingdoms, people, animals, size, minutes, growth, laws, device)
 
@@ -177,6 +187,10 @@ class Known(NamedTuple):
     """`[worlds, people, 3]`: how many friends, enemies and wolves are beside each."""
     realm: Tensor
     """`[worlds, kingdoms, 13]`"""
+    company: ties.Company
+    dearest: Tensor
+    way: Tensor
+    """`[worlds, people]`: how far it is to the dearest."""
 
 
 class Realm(TickWorld[State]):
@@ -191,7 +205,7 @@ class Realm(TickWorld[State]):
         shape: tuple[int, int],
         minutes: float,
         growth: float,
-        laws: tuple[bool, bool, bool, bool],
+        laws: tuple[bool, ...],
         device: str,
     ) -> None:
         most = min(max(4, 2 * kingdoms), len(pictures.KINGDOMS))
@@ -218,6 +232,14 @@ class Realm(TickWorld[State]):
                 "techniques": Field((6,), low=0, high=1, meaning=", ".join(words.TECHNIQUES)),
                 "wanted": Field((4,), low=0, high=1, meaning=", ".join(words.FOCUS)),
                 "around": Field((3,), low=0, high=1, meaning="friends, enemies and wolves near me"),
+                "ties": Field(
+                    (8,),
+                    low=0,
+                    high=1,
+                    meaning="how well I am loved, whether I am married, whether somebody here "
+                    "could marry me, children, how close my dearest is, who I hate near me, my "
+                    "family's part of the kingdom, whether it rules",
+                ),
                 "legal": Field((len(OPTIONS),), low=0, high=1, meaning="what I can do here"),
             },
             action={"do": Discrete(OPTIONS)},
@@ -232,9 +254,10 @@ class Realm(TickWorld[State]):
                 "now": Field((7,), low=0, high=1, meaning="what I want (4) and the rations (3)"),
                 "gifts": Field((5,), low=0, high=1, meaning="strong, clever, hardy, swift, fierce"),
                 "others": Field(
-                    (politics.RIVALS, 9),
+                    (politics.RIVALS, 10),
                     meaning="the nearest kingdoms: whether there is one, how close, its size and "
-                    "strength next to mine, peace, alliance or war, for how long, the same folk",
+                    "strength next to mine, peace, alliance or war, for how long, the same folk, a "
+                    "feud between our families",
                 ),
             },
             action={
@@ -336,12 +359,23 @@ class Realm(TickWorld[State]):
             loyalty=dice.uniform(0.5, 0.9, p),
             sick=fresh.long(),
             doing=fresh.long(),
+            family=fresh.long(),
+            spouse=fresh.long(),
+            parents=torch.full((w, p, 2), ties.NOBODY, device=here),
+            bond=torch.zeros(w, p, p, device=here),
+            joy=fresh,
+            mood=fresh.long(),
+            deeds=torch.zeros(w, len(words.DEEDS), p, dtype=torch.int64, device=here),
+            feud=torch.zeros(w, ties.FAMILIES, ties.FAMILIES, device=here),
+            feuding=torch.zeros(w, ties.FAMILIES, ties.FAMILIES, dtype=torch.bool, device=here),
+            saga=torch.zeros(w, len(words.SAGAS), ties.FAMILIES, dtype=torch.int64, device=here),
             hall=torch.where(there, 1.0, -1.0).expand(w, -1).clone(),
             vacant=(~there).expand(w, -1).clone(),
             seat=seat,
             title=(dice.whole(len(words.TITLES), 1) + 7 * torch.arange(k, device=here))
             % len(words.TITLES),
             king=torch.zeros_like(seat),
+            house=torch.zeros_like(seat),
             stock=begun * there[:, None],
             knows=knows & there[:, None],
             insight=none,
@@ -361,6 +395,8 @@ class Realm(TickWorld[State]):
             sky_size=torch.zeros(w, 6, dtype=torch.int64, device=here),
         )
         self._settle(s, size, dice)
+        ties.begin(land, s, self.begin, dice)
+        s.joy = ties.belonging(s)
         politics.crown(land, s, silent=True)
         survey(land, s, 16)
         return s
@@ -395,7 +431,8 @@ class Realm(TickWorld[State]):
 
     def tick(self, s: State, act: Mapping[str, Tensors], dice: Dice) -> Happened:
         land, every = self.land, self.land.every
-        s.news = torch.zeros_like(s.news)
+        s.news, s.deeds = torch.zeros_like(s.news), torch.zeros_like(s.deeds)
+        before, joy = s.alive, s.joy
         s.empty, s.vacant = ~s.alive, s.hall <= 0
         there = s.hall > 0
         politics.rule(land, s, act["ruler"])
@@ -487,21 +524,22 @@ class Realm(TickWorld[State]):
         learned = learned + 0.5 * land.of(s, politics_found)
 
         # War, wolves, fire, falling rocks and disease.
-        far = land.steps(s.at[:, :, None], s.at[:, None])
-        close = (far <= 1) & s.alive[:, None] & s.alive[:, :, None]
-        dealt, hurt = self._fight(s, do == FIGHT, close)
-        force, struck, raids = self._siege(s, (do == FIGHT) & (dealt == 0), have, dice)
+        company = ties.meet(land, s)
+        dealt, avenged, blows = self._fight(s, do == FIGHT, company)
+        hurt = blows.sum(1)
+        force, struck, raids = self._siege(s, (do == FIGHT) & (dealt + avenged == 0), have, dice)
         hurt = hurt + struck + nature.weather(land, s, dice) + nature.burn(land, s, dice)
         hurt = hurt + nature.roam(land, s, self.growth, dice)
-        hurt = hurt + nature.sicken(land, s, close, dice)
+        hurt = hurt + nature.sicken(land, s, company.close, dice)
         wet = (s.ground.gather(1, s.at) <= SEA) & ~sails
         hurt = hurt * (1.25 - 0.5 * s.gifts[..., HARDY]) + 0.05 * wet
 
         self._practise(s, FARMING, 0.05 * (takes & crop) + 0.05 * plows)
         self._practise(s, CRAFT, 0.05 * (takes & hard) + 0.15 * builds)
-        self._practise(s, FIGHTING, 0.02 * (dealt > 0))
+        self._practise(s, FIGHTING, 0.02 * (dealt + avenged > 0))
         self._practise(s, KNOWLEDGE, 0.006 * studies)
 
+        weds = ties.mingle(land, s, do == TALK, company, dice)
         self._eat(s, mine, hurt, dice)
         s.age = s.age + 1
         killed = s.alive & (s.health <= 0)
@@ -515,6 +553,8 @@ class Realm(TickWorld[State]):
         politics.please(land, s)
         politics.crown(land, s)
         split = politics.rebel(land, s, dice)
+        ties.mourn(land, s, before, blows)
+        s.joy = ties.belonging(s)
         nature.neglect(land, s, fields / size, room * houses / size, dice)
         nature.grow(land, s, self.growth, dice)
         survey(land, s)
@@ -534,6 +574,10 @@ class Realm(TickWorld[State]):
                     "learned": learned,
                     # Everybody is glad of every child, and the more so the fewer they are.
                     "children": 2.0 * land.of(s, born / size),
+                    # To be loved is worth something, and to lose somebody costs as much.
+                    "friends": 2.0 * (s.joy - joy) * before,
+                    "married": 1.0 * weds,
+                    "avenged": 0.6 * wild * avenged,
                     "fought": (0.4 + 2.4 * wild)
                     * (dealt + 0.1 * raids)
                     * land.of(s, wants[..., 3]),
@@ -579,11 +623,17 @@ class Realm(TickWorld[State]):
         which = self._maps(s).gather(2, goal[..., None]).expand(-1, -1, 4)
         far = s.near.flatten(2)[land.every[..., None], which, steps].float()
         far = torch.where((do == WANDER)[..., None], 0, far)
+        # To somebody else it is as the crow flies.
+        friend = s.at.gather(1, self.known.dearest.clamp(min=0))[..., None]
+        x, y = steps % land.columns, torch.div(steps, land.columns, rounding_mode="floor")
+        u, v = friend % land.columns, torch.div(friend, land.columns, rounding_mode="floor")
+        far = torch.where((do == VISIT)[..., None], (x - u).abs() + (y - v).abs(), far)
         luck = dice.uniform(0, 0.9, land.people, 5)
         chosen = (far + luck[..., :4] + 1000 * blocked).argmin(2, keepdim=True)
         fast = 0.65 + 0.4 * s.gifts[..., SWIFT] - 0.25 * (s.sick > 0)
         fast = fast + 0.3 * (s.worn.gather(1, s.at) > TRODDEN)
-        walks = (do >= HOME) & (do <= WANDER) & ~blocked.gather(2, chosen)[..., 0]
+        walks = ((do >= HOME) & (do <= WANDER)) | (do == VISIT)
+        walks = walks & ~blocked.gather(2, chosen)[..., 0]
         walks = walks & (luck[..., 4] < 0.9 * fast) & s.alive
         s.at = torch.where(walks, steps.gather(2, chosen)[..., 0], before)
         s.worn = s.worn.scatter_add(1, s.at, walks.float())
@@ -616,19 +666,21 @@ class Realm(TickWorld[State]):
         trained = 0.7 + 0.8 * s.skills[..., FIGHTING]
         return (0.6 + 0.8 * s.gifts[..., STRONG]) * trained * self.land.of(s, arms)
 
-    def _foes(self, s: State) -> Tensor:
-        """`[worlds, people, people]`: who is at war with whom."""
-        war = self.land.at_war(s)
-        return war[self.land.every[..., None], s.side[:, :, None], s.side[:, None]]
+    def _fight(
+        self, s: State, fights: Tensor, company: ties.Company
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """How much each person hurt enemies, and those they hate for themselves.
 
-    def _fight(self, s: State, fights: Tensor, close: Tensor) -> tuple[Tensor, Tensor]:
-        """How much each person hurt others, and was hurt."""
+        And `[worlds, people, people]`: how hard the first hit the second.
+        """
         land = self.land
         force = HIT * self._strength(s)
-        hits = close & self._foes(s) & fights[:, :, None]
+        foes = company.foes
+        hits = company.close & (foes | company.hates) & fights[:, :, None]
         count = hits.sum(2)
-        hurt = (hits * (force / count.clamp(min=1))[..., None]).sum(1)
-        dealt = force * (count > 0)
+        blows = hits * (force / count.clamp(min=1))[..., None]
+        dealt = (blows * foes).sum(2)
+        avenged = blows.sum(2) - dealt
         if self.animals:
             slots = torch.arange(self.animals, device=self.device)
             wolves = (slots >= nature.deer_places(self.animals)) & (s.beast >= 0)
@@ -637,7 +689,7 @@ class Realm(TickWorld[State]):
             s.beast = torch.where(hit.sum(1) >= 1, s.beast - 0.5, s.beast)
             s.beast = torch.where(wolves & (s.beast < 0), -1, s.beast)
             dealt = dealt + 0.3 * force * hit.any(2)
-        return dealt, hurt
+        return dealt, avenged, blows
 
     def _siege(
         self, s: State, free: Tensor, have: Tensor, dice: Dice
@@ -692,18 +744,20 @@ class Realm(TickWorld[State]):
         size = land.sum(s, s.alive)
         plenty = s.stock[..., FOOD] > 3 + 0.3 * size
         born = plenty & (size > 0) & (size < (houses + 1) * room) & (s.hall > 0)
-        pace = 0.005 * size.clamp(max=24) * (1 + 0.25 * (s.rations - 1))
+        # It takes two, or sometimes one.
+        married, grown = s.spouse != ties.NOBODY, s.age >= GROWN
+        couples = land.sum(s, married) / 2 + 0.05 * land.sum(s, grown)
+        pace = 0.02 * couples.clamp(max=7) * (1 + 0.25 * (s.rations - 1))
         born = born & (dice.uniform(0, 1, land.kingdoms) < pace)
         new, side = newcomers(born, ~s.alive & s.empty)
         side = side + 1
-        # Two parents, and everybody who is grown is as likely.
         ours = (s.side[:, None] == land.sides[:, None]) & s.alive[:, None]
-        luck = (
-            dice.uniform(0.01, 1, 2, p)[:, None]
-            * torch.where(s.age >= GROWN, 1, 0.01)[:, None, None]
-        )
-        parents = (luck * ours[:, :, None]).argmax(3)[land.every, side - 1]  # [worlds, people, 2]
-        one, other = parents.unbind(2)
+        likely = torch.where(grown, torch.where(married, 1, 0.05), 0.001)
+        likely = likely / (1 + ties.children(land, s))
+        luck = dice.uniform(0.01, 1, p) * likely
+        one = (luck[:, None] * ours).argmax(2)[land.every, side - 1]
+        two = s.spouse.gather(1, one)
+        other = torch.where(two >= 0, two, one)
         mix = dice.uniform(0, 1, p, 5)
         gifts = torch.lerp(s.gifts[land.every, one], s.gifts[land.every, other], mix)
         gifts = (gifts + dice.uniform(-0.15, 0.16, p, 5)).clamp(0, 1)
@@ -711,7 +765,10 @@ class Realm(TickWorld[State]):
         s.gifts = torch.where(new[..., None], gifts, s.gifts)
         s.skills = torch.where(new[..., None], taught, s.skills)
         s.folk = torch.where(new, s.folk.gather(1, one), s.folk)
-        s.name = torch.where(new, dice.whole(len(words.NAMES), p), s.name)
+        # Not that of a parent.
+        name, count = dice.whole(len(words.NAMES), p), len(words.NAMES)
+        taken = (name == s.name.gather(1, one)) | (name == s.name.gather(1, other))
+        s.name = torch.where(new, torch.where(taken, (name + 1 + land.slots) % count, name), s.name)
         s.at = torch.where(new, s.at.gather(1, one), s.at)
         s.loyalty = torch.where(new, s.loyalty.gather(1, one).clamp(min=0.4), s.loyalty)
         s.side = torch.where(new, side, s.side)
@@ -722,6 +779,7 @@ class Realm(TickWorld[State]):
         years = years * (1 + 0.15 * s.knows[..., MEDICINE][land.every, side - 1])
         s.lifespan = torch.where(new, (years * YEAR).long(), s.lifespan)
         s.alive = s.alive | new
+        ties.born(land, s, new, one, two)
         born_to = torch.zeros_like(size).scatter_add_(1, side - 1, new.float())
         s.stock[..., FOOD] = (s.stock[..., FOOD] - 2 * born_to).clamp(min=0)
         return born_to
@@ -750,7 +808,8 @@ class Realm(TickWorld[State]):
     def legal(self, s: State) -> Mapping[str, Tensors]:
         near = politics.rivals(self.land, s)
         war = near.there & s.law[:, WARS, None, None]
-        stances = torch.stack([torch.ones_like(war), near.there, war], 3)
+        ally = near.there & ~politics.at_feud(s).gather(2, near.who)
+        stances = torch.stack([torch.ones_like(war), ally, war], 3)
         return {
             "person": {"do": self.known.can},
             "ruler": {
@@ -765,14 +824,17 @@ class Realm(TickWorld[State]):
         """Work out what people can know, once for everything that needs it."""
         land = self.land
         far = self._distances(s, s.at)
-        close = (land.steps(s.at[:, :, None], s.at[:, None]) <= 1) & s.alive[:, None]
-        friends = (close & (s.side[:, :, None] == s.side[:, None])).sum(2) - 1
-        enemies = (close & self._foes(s)).sum(2)
+        company = ties.meet(land, s)
+        close = company.close
+        friends = (close & (s.side[:, :, None] == s.side[:, None])).sum(2)
+        enemies = (close & company.foes).sum(2)
         beasts = land.steps(s.at[:, :, None], s.beast_at[:, None]) <= 1
         beasts = beasts & (s.beast >= 0)[:, None]
         deer = nature.deer_places(self.animals)
         game, wolves = beasts[..., :deer].any(2), beasts[..., deer:].sum(2)
-        around = torch.stack([friends.clamp(min=0), enemies, wolves], 2)
+        around = torch.stack([friends, enemies, wolves], 2)
+        hated = (close & company.hates).any(2)
+        dearest, way = ties.dearest(land, s, company)
 
         have = land.tally(s)
         size = land.sum(s, s.alive)
@@ -815,12 +877,14 @@ class Realm(TickWorld[State]):
                 idle & (((self.gives[under] > 0) & ((under != RIPE) | ours)) | game),
                 grown & fits & land.of(s, needed & (s.stock >= cost).all(2)),
                 grown & ours & earth & land.of(s, s.stock[..., WOOD] >= FIELD_COSTS),
-                grown & ((enemies > 0) | there | (wolves > 0)),
+                grown & ((enemies > 0) | there | (wolves > 0) | hated),
                 grown & (far[..., 0] <= 1),
+                (dearest >= 0) & (way > 1),
+                company.talks.any(2),
             ],
             2,
         )
-        return Known(far, can, around, torch.stack(realm, 2))
+        return Known(far, can, around, torch.stack(realm, 2), company, dearest, way)
 
     def see(self, s: State) -> Mapping[str, Tensors]:
         land = self.land
@@ -851,6 +915,7 @@ class Realm(TickWorld[State]):
                 *F.one_hot(s.relation.gather(2, near.who), 3).float().unbind(3),
                 (s.since.gather(2, near.who) / 480).clamp(max=1),
                 (folk[every, near.who] == folk[..., None]).float(),
+                politics.at_feud(s).gather(2, near.who).float(),
             ],
             3,
         )
@@ -864,6 +929,7 @@ class Realm(TickWorld[State]):
                 "techniques": knows[land.every, side],
                 "wanted": focus[land.every, side],
                 "around": (known.around / 6).clamp(max=1),
+                "ties": self._ties(s, size),
                 "legal": known.can.float(),
             },
             "ruler": {
@@ -875,6 +941,27 @@ class Realm(TickWorld[State]):
                 "others": others * near.there[..., None],
             },
         }
+
+    def _ties(self, s: State, size: Tensor) -> Tensor:
+        """`[worlds, people, 8]`: what people know about those who matter to them."""
+        land, known = self.land, self.known.company
+        dearest, way = self.known.dearest, self.known.way
+        single = s.alive & (s.age >= GROWN) & (s.spouse == ties.NOBODY)
+        fond = known.talks & ~known.kin & (s.bond > 0.2) & single[:, None] & single[:, :, None]
+        count = torch.zeros(len(s.alive), land.kingdoms * ties.FAMILIES, device=self.device)
+        mine = (s.side - 1) * ties.FAMILIES + s.family
+        count = count.scatter_add_(1, mine, s.alive.float())
+        parts = [
+            s.joy,
+            s.spouse != ties.NOBODY,
+            fond.any(2),
+            (ties.children(land, s) / 4).clamp(max=1),
+            torch.where(dearest >= 0, (1 - way / 50).clamp(min=0), 0),
+            ((known.close & known.hates).sum(2) / 3).clamp(max=1),
+            count.gather(1, mine) / land.of(s, size),
+            s.family == land.of(s, s.house),
+        ]
+        return torch.stack([part.float() for part in parts], 2)
 
     def settler(self, s: State, dice: Dice) -> Mapping[str, Tensors]:
         """Sensible people: they do what their kingdom lacks most, and fight when they are more."""
@@ -907,9 +994,18 @@ class Realm(TickWorld[State]):
         prefer(SITE, ((full > 0.45) | (lacks == 0)) & (slot % 8 == 0))
         prefer(GATHER, do != WANDER)
         prefer(BUILD, everybody)
+        # A quarter of the time is for each other, and more for those who are alone.
+        company = self.known.company
+        alone = (s.spouse == ties.NOBODY) & (s.age >= GROWN)
+        turn = (torch.div(s.clock, 24, rounding_mode="floor")[:, None] + slot) % 4
+        social = ((turn == 0) | (alone & (turn == 1))) & (food > 0.1)
+        prefer(VISIT, social & (self.known.way < 20))
+        prefer(TALK, social)
         prefer(HOME, s.load > 0)
         prefer(HOME, s.fed < 0.35)
-        prefer(FIGHT, everybody)
+        # Few settle their own quarrels with their fists.
+        quarrel = (company.close & company.hates).any(2) & (self.known.around[..., 1] == 0)
+        prefer(FIGHT, ~quarrel | (s.gifts[..., FIERCE] > 0.7))
         return {"person": {"do": do}, "ruler": self._govern(s)}
 
     def _govern(self, s: State) -> Tensors:
@@ -950,7 +1046,9 @@ class Realm(TickWorld[State]):
         look = torch.where(s.ground[world, s.at[world]] <= SEA, pictures.BOAT, look)
         whole = [s.at, s.side, look, s.name, s.title.gather(1, s.side - 1), s.folk]
         whole += [s.age // YEAR, s.doing, s.load, s.sick > 0]
-        parts = [s.health.clamp(0, 1), s.fed, s.loyalty]
+        whole += [s.family, s.spouse, *s.parents.unbind(2), *self._closest(s, world)]
+        whole += [ties.children(self.land, s)]
+        parts = [s.health.clamp(0, 1), s.fed, s.loyalty, s.joy]
         numbers = torch.stack([v if v is look else v[world] for v in whole], 1).long()
         shares = torch.cat(
             [torch.stack([v[world] for v in parts], 1), s.gifts[world], s.skills[world]], 1
@@ -968,6 +1066,11 @@ class Realm(TickWorld[State]):
             spots[slot] = (x, y)
             bodies.append(Body("person", slot, x=x, y=y, z=0, values=(*values, *more[slot])))
         bodies += self._crowns(s, world, rows, spots)
+        for slot in cast(
+            "list[int]", ((s.mood[world] > 0) & s.alive[world]).nonzero()[:, 0].tolist()
+        ):
+            x, y = spots[slot]
+            bodies.append(Body("heart", slot, x=x, y=y - 0.85, z=1))
         beasts = _whole(torch.stack([s.beast_at[world], s.beast_born[world]], 1))
         for slot in cast("list[int]", (s.beast[world] >= 0).nonzero()[:, 0].tolist()):
             at, born = beasts[slot]
@@ -985,6 +1088,18 @@ class Realm(TickWorld[State]):
                 bodies.append(Body(names[what], slot, x=x + falls, y=y + 1.5 * falls, z=high))
         return bodies
 
+    def _closest(self, s: State, world: int) -> tuple[Tensor, Tensor]:
+        """The best friend of everybody who is not family, and the worst enemy."""
+        bond, slots = s.bond[world], self.land.slots
+        kin = (s.family[world, :, None] == s.family[world]) | (s.spouse[world, :, None] == slots)
+        for parent in s.parents[world].unbind(1):
+            kin = kin | (parent[:, None] == slots) | (parent[:, None] == slots).mT
+        best, friend = bond.masked_fill(kin, 0).max(1)
+        worst, rival = bond.min(1)
+        friend = torch.where(best >= ties.FRIENDS - 0.15, friend, ties.NOBODY)
+        rival = torch.where(worst <= ties.RIVALS, rival, ties.NOBODY)
+        return friend.expand(len(s.alive), -1), rival.expand(len(s.alive), -1)
+
     def _crowns(
         self,
         s: State,
@@ -993,7 +1108,7 @@ class Realm(TickWorld[State]):
         spots: Mapping[int, tuple[float, float]],
     ) -> Sequence[Body]:
         """One for each kingdom, above the head of its ruler."""
-        kingdoms = [s.king, s.focus, s.rations, s.studies, s.title]
+        kingdoms = [s.king, s.focus, s.rations, s.studies, s.title, s.house]
         kingdoms += [self.land.sum(s, s.alive), self.land.tally(s).sum(2), *s.stock.unbind(2)]
         whole = _whole(torch.stack([part[world] for part in kingdoms], 1))
         insight = (s.insight / politics.price(s)).clamp(max=1)
@@ -1004,13 +1119,13 @@ class Realm(TickWorld[State]):
         relation, knows = _whole(s.relation[world]), _whole(s.knows[world])
         bodies: list[Body] = []
         for k in cast("list[int]", (s.hall[world] > 0).nonzero()[:, 0].tolist()):
-            king, focus, rations, studies, title, *counts = whole[k]
+            king, focus, rations, studies, title, house, *counts = whole[k]
             if king not in spots:
                 continue
             x, y = spots[king]
             foe = next((whole[j][4] + 1 for j, r in enumerate(relation[k]) if r == WAR), 0)
             ally = next((whole[j][4] + 1 for j, r in enumerate(relation[k]) if r == ALLIANCE), 0)
-            values = (k + 1, title, rows[king][3], *counts, shares[k][0], foe, ally)
+            values = (k + 1, title, king, house, *counts, shares[k][0], foe, ally)
             values = (*values, focus, rations, studies, *shares[k][1:], *knows[k])
             bodies.append(Body("ruler", k, x=x, y=y - 0.75, z=1, values=values))
         return bodies
@@ -1019,19 +1134,43 @@ class Realm(TickWorld[State]):
         laws = cast("list[float]", s.law[world].float().tolist())
         return [*cast("list[float]", self.land.sum(s, s.alive)[world].tolist()), *laws]
 
-    def tell(self, s: State, world: int) -> Sequence[tuple[str, str]]:
-        titles = [words.TITLES[i] for i in cast("list[int]", s.title[world].tolist())]
-        said: list[tuple[str, str]] = []
-        rows = cast("list[list[int]]", s.news[world].tolist())
-        for what, about in enumerate(rows):
-            for k, number in enumerate(about):
-                if not number:
-                    continue
-                other = titles[number - 1] if number <= len(titles) else ""
-                technique = words.TECHNIQUES[(number - 1) % 6]
-                person = words.NAMES[(number - 1) % len(words.NAMES)]
-                sentence = words.sentence(what, titles[k], other, technique, person)
-                said.append((words.NEWS[what], sentence))
+    def tell(self, s: State, world: int) -> Sequence[Told]:
+        titles = [words.TITLES[i] for i in _whole(s.title[world][None])[0]]
+        named = _whole(torch.stack([s.name[world], s.family[world]], 1))
+        people = [f"{words.NAMES[name]} {words.FAMILIES[family]}" for name, family in named]
+        kings, there = _whole(torch.stack([s.king[world], s.hall[world] > 0]))
+        said: list[Told] = []
+        for what, k, about in _marked(s.news[world]):
+            other, person = titles[about] if about < len(titles) else "", people[kings[k]]
+            about_whom = ("ruler", about) if other else None
+            if what == words.CROWNED:
+                other, about_whom = "family" if about == 0 else "", ("person", kings[k])
+            elif what in (words.LEARNED, words.FOUNDED, words.PLAGUE):
+                about_whom = None
+            sentence = words.sentence(what, titles[k], other, words.TECHNIQUES[about % 6], person)
+            said.append(Told(words.NEWS[what], sentence, ("ruler", k), about_whom))
+        for what, family, about in _marked(s.saga[world]):
+            sentence = words.saga(what, words.FAMILIES[family], words.FAMILIES[about])
+            said.append(Told(words.SAGAS[what], sentence))
+
+        # What happens to rulers is news for everybody, and so is murder. All else is told only to
+        # those who follow somebody's life.
+        rulers = {king for king, is_there in zip(kings, there, strict=True) if is_there}
+        war = _whole(self.land.at_war(s)[world])
+        side, parents = _whole(s.side[world][None])[0], _whole(s.parents[world])
+        for what, one, about in _marked(s.deeds[world]):
+            other = people[about] if about < len(people) else ""
+            second = parents[one][1] if what == words.BORN else ties.NOBODY
+            murder = what == words.DIED and bool(other) and not war[side[one]][side[about]]
+            royal = what in (words.BORN, words.WED) and bool(rulers & {one, about, second})
+            if what == words.WED and one > about:
+                continue  # told once for both
+            sentence = words.deed(what, people[one], other, people[second] if second >= 0 else "")
+            whom = ("person", about) if other else None
+            name = "murder" if murder else words.DEEDS[what]
+            said.append(Told(name, sentence, ("person", one), whom, not (murder or royal)))
+            if second >= 0:
+                said.append(Told(name, sentence, ("person", second), None, True))
         return said
 
 
@@ -1045,6 +1184,13 @@ def total(s: State) -> Tensor:
 
 def _whole(values: Tensor) -> list[list[int]]:
     return cast("list[list[int]]", values.long().tolist())
+
+
+def _marked(values: Tensor) -> list[tuple[int, int, int]]:
+    """Where `[sorts, count]` is not 0: which sort, which one, and 1 less than the number there."""
+    rows = values.nonzero()
+    numbers = values[rows[:, 0], rows[:, 1]] - 1
+    return [(a, b, c) for a, b, c in _whole(torch.cat([rows, numbers[:, None]], 1))]
 
 
 def _draw(weights: Tensor, luck: Tensor) -> Tensor:
@@ -1087,14 +1233,22 @@ def _scene(shape: tuple[int, int], kingdoms: int) -> SceneDescription:
         Value("doing", 0, len(OPTIONS), OPTIONS),
         Value("carries", 0, 4, GOODS),
         Value("sick", 0, 1, yes),
-        *(Value(part) for part in ("health", "fed", "loyalty")),
+        Value("family", 0, len(words.FAMILIES), words.FAMILIES),
+        Value("married to", of="person"),
+        Value("child of", of="person"),
+        Value("and of", of="person"),
+        Value("best friend", of="person"),
+        Value("rival", of="person"),
+        Value("children", 0, 10),
+        *(Value(part) for part in ("health", "fed", "loyalty", "loved")),
         *(Value(part) for part in ("strong", "clever", "hardy", "swift", "fierce")),
         *(Value(part) for part in ("farming", "craft", "fighting", "knowledge")),
     )
     ruler = (
         Value("side", 0, kingdoms),
         title._replace(name="name"),
-        name._replace(name="ruled by"),
+        Value("ruled by", of="person"),
+        Value("house", 0, len(words.FAMILIES), words.FAMILIES),
         *(Value(part, 0, 100) for part in ("people", "land", "food", "wood", "stone")),
         Value("loyalty"),
         Value("at war with", 0, len(other), other),
@@ -1107,7 +1261,7 @@ def _scene(shape: tuple[int, int], kingdoms: int) -> SceneDescription:
         *(Value(technique, 0, 1, yes) for technique in words.TECHNIQUES),
     )
     sky = (("cloud", p.CLOUD), ("lightning", p.LIGHTNING), ("meteor", p.METEOR), ("blast", p.BLAST))
-    laws = ("hunger", "aging", "wars", "disasters")
+    laws = ("hunger", "aging", "wars", "disasters", "feuds")
     return SceneDescription(
         dimensions=3,
         seconds_per_tick=1 / SECOND,
@@ -1116,6 +1270,7 @@ def _scene(shape: tuple[int, int], kingdoms: int) -> SceneDescription:
         kinds=(
             Kind("person", (), person, None, p.PERSON, look="look", looks=13, side="side"),
             Kind("ruler", (), ruler, None, p.CROWN, side="side"),
+            Kind("heart", (), (), None, p.HEART),
             Kind("deer", (), (), None, p.DEER),
             Kind("wolf", (), (), None, p.WOLF),
             *(Kind(what, (), (), None, drawn) for what, drawn in sky),

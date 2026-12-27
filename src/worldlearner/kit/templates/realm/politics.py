@@ -8,7 +8,7 @@ from torch import Tensor
 
 from worldlearner.kit.ticks import Dice
 
-from . import words
+from . import ties, words
 from .maps import BEACH, HALL, HOUSE, RUIN
 from .state import (
     ALLIANCE,
@@ -69,6 +69,7 @@ def rule(land: Land, s: State, act: Mapping[str, Tensor]) -> None:
     here = s.hall > 0
     war = (s.wish == WAR) & s.law[:, WARS, None, None] & here[:, None] & here[..., None]
     either, friends = war | war.mT, (s.wish == ALLIANCE) & (s.wish.mT == ALLIANCE)
+    friends = friends & ~at_feud(s)
     new = torch.where((now == PEACE) & friends, ALLIANCE, now)
     new = torch.where((now == ALLIANCE) & calm & ~friends, PEACE, new)
     new = torch.where((now == PEACE) & calm & either, WAR, new)
@@ -80,6 +81,13 @@ def rule(land: Land, s: State, act: Mapping[str, Tensor]) -> None:
     new = torch.where((called | called.mT) & (now == PEACE), WAR, new)
     relate(land, s, new)
     news(s, words.WAR, declared)
+
+
+def at_feud(s: State) -> Tensor:
+    """`[worlds, kingdoms, kingdoms]`: whose ruling families are in a feud. They never ally."""
+    k = s.house.shape[1]
+    one, other = s.house[:, :, None].expand(-1, -1, k), s.house[:, None].expand(-1, k, -1)
+    return ties.houses_at_feud(s, one, other)
 
 
 def relate(land: Land, s: State, new: Tensor) -> None:
@@ -131,16 +139,22 @@ def discover(land: Land, s: State, studied: Tensor) -> Tensor:
 
 
 def crown(land: Land, s: State, silent: bool = False) -> None:
-    """Wherever the ruler has died, the wisest adult follows."""
+    """Wherever the ruler has died, a child follows, or somebody else of the family. If there is
+    nobody, it is the wisest of all, and another family rules from then on."""
     lost = ~s.alive.gather(1, s.king) | (s.side.gather(1, s.king) != land.sides)
     lost = lost & (s.hall > 0)
     worth = s.gifts[..., CLEVER] + s.skills[..., KNOWLEDGE] + 1.0 * (s.age >= GROWN) + 0.01
     ours = (s.side[:, None] == land.sides[None, :, None]) & s.alive[:, None]
-    heir = (worth[:, None] * ours).argmax(2)
+    child = (s.parents[:, None] == s.king[:, :, None, None]).any(3)
+    family = s.family[:, None] == s.house[:, :, None]
+    heir = ((worth[:, None] + 9 * child + 4 * family) * ours).argmax(2)
+    house = s.family.gather(1, heir)
+    same = house == s.house
     s.king = torch.where(lost, heir, s.king)
+    s.house = torch.where(lost, house, s.house)
     if not silent:
-        name = s.name.gather(1, s.king) + 1
-        s.news[:, words.CROWNED] = torch.where(lost & ours.any(2), name, 0)
+        told = torch.where(same, 1, 2)
+        s.news[:, words.CROWNED] = torch.where(lost & ours.any(2), told, 0)
 
 
 def please(land: Land, s: State) -> None:
@@ -155,6 +169,10 @@ def please(land: Land, s: State) -> None:
     good = good - 0.4 * (s.fed < 0.2) - 0.1 * wars
     good = good + 0.15 * land.of(s, s.gifts[..., CLEVER].gather(1, s.king))
     good = good - 0.2 * (s.gifts[..., FIERCE] - 0.5)
+    # Whoever is loved stays, and nobody likes to be ruled by a family that killed their own.
+    house = land.of(s, s.house)
+    good = good + 0.15 * (s.joy - 0.6) + 0.2 * (s.family == house)
+    good = good - 0.3 * ties.houses_at_feud(s, s.family, house)
     s.loyalty = (s.loyalty + 0.005 * (good - s.loyalty)).clamp(0, 1)
 
 
@@ -168,16 +186,22 @@ def rebel(land: Land, s: State, dice: Dice) -> Tensor:
     many = many & (dice.uniform(0, 1, land.kingdoms) < 0.01)
     parent = many.long().argmax(1)
     really = many.any(1) & (dry(s.ground.gather(1, s.at)) & angry).any(1)
+    title = dice.whole(len(words.TITLES), 1)  # always, or all worlds would depend on each other
     if not bool(really.any()):
         return torch.zeros_like(many)
     away = land.steps(s.at, s.seat.gather(1, parent[:, None])) > 6
     ours = s.alive & (s.side == parent[:, None] + 1)
-    leads = ours & angry & away & dry(s.ground.gather(1, s.at))
+    leads = ours & angry & away & dry(s.ground.gather(1, s.at)) & ~ties.ruling(land, s)
     leader = ((1.1 - s.loyalty) * leads).argmax(1)
     seat = s.at.gather(1, leader[:, None])[:, 0]
-    follows = ours & (s.loyalty < 0.55) & (land.steps(s.at, seat[:, None]) <= 14)
+    near = land.steps(s.at, seat[:, None]) <= 14
+    kin = s.family == s.family.gather(1, leader[:, None])
+    follows = ours & near & ((s.loyalty < 0.55) | (kin & (s.loyalty < 0.7)))
+    # Nobody leaves without the one they married.
+    follows = follows | (ours & (s.spouse >= 0) & follows.gather(1, s.spouse.clamp(min=0)))
+    follows = follows & ~ties.ruling(land, s)
     really = really & leads.any(1) & (follows.sum(1) >= 5)
-    number, really = found(land, s, really, seat, leader, follows, parent, dice)
+    number, really = found(land, s, really, seat, leader, follows, parent, title)
     from_whom = torch.zeros_like(s.news[:, 0]).scatter_(1, number[:, None], parent[:, None] + 1)
     s.news[:, words.REVOLT] = from_whom * really[:, None]
     lost = torch.zeros_like(many).scatter_(1, parent[:, None], really[:, None])
@@ -195,7 +219,7 @@ def found(
     leader: Tensor,
     members: Tensor,
     parent: Tensor | None,
-    dice: Dice,
+    title: Tensor,
 ) -> tuple[Tensor, Tensor]:
     """A new kingdom in each world where it `really` begins and has a place.
 
@@ -223,7 +247,7 @@ def found(
     s.vacant = s.vacant & ~one
     s.seat = torch.where(one, seat[:, None], s.seat)
     s.king = torch.where(one, leader[:, None], s.king)
-    title = dice.whole(len(words.TITLES), 1)
+    s.house = torch.where(one, s.family.gather(1, leader[:, None]), s.house)
     s.title = torch.where(one, title, s.title)
     s.insight = s.insight.masked_fill(one, 0)
     s.focus, s.rations = s.focus.masked_fill(one, 0), s.rations.masked_fill(one, 1)

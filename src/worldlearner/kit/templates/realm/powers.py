@@ -9,7 +9,7 @@ from torch import Tensor
 from worldlearner.core import Power
 from worldlearner.kit.ticks import Dice, Spot
 
-from . import words
+from . import ties, words
 from .maps import (
     BEACH,
     BUSH,
@@ -34,6 +34,7 @@ from .pictures import ICONS
 from .politics import found, price, relate
 from .state import (
     CLOUD,
+    GROWN,
     KNOWLEDGE,
     METEOR,
     PEACE,
@@ -143,7 +144,15 @@ def _settle(land: Land, s: State, spot: Spot, dice: Dice) -> None:
     s.gifts = torch.where(new[..., None], dice.uniform(0.2, 0.9, land.people, 5), s.gifts)
     s.skills = torch.where(new[..., None], dice.uniform(0.1, 0.4, land.people, 4), s.skills)
     s.loyalty = s.loyalty.masked_fill(new, 0.8)
-    found(land, s, begins & room, middle, new.long().argmax(1), new, None, dice)
+    # Two families, of names that nobody has at the moment.
+    free = (ties.members(land, s) == 0) * dice.uniform(0.1, 1, ties.FAMILIES)
+    two = free.topk(2, 1).indices[:, land.slots % 2]
+    s.family = torch.where(new, two, s.family)
+    s.spouse, s.mood = s.spouse.masked_fill(new, -1), s.mood.masked_fill(new, 0)
+    s.parents = s.parents.masked_fill(new[..., None], -1)
+    s.bond = torch.where(new[:, :, None] & new[:, None], 0.4, s.bond)
+    title = dice.whole(len(words.TITLES), 1)
+    found(land, s, begins & room, middle, new.long().argmax(1), new, None, title)
 
 
 def _animals(land: Land, s: State, spot: Spot, deer: bool) -> None:
@@ -222,7 +231,8 @@ def _revolt(land: Land, s: State, spot: Spot, dice: Dice) -> None:
     who = _people(s, under) & (s.side == whose[:, None])
     seat = s.seat.gather(1, parent[:, None])[:, 0]
     really = here & (whose > 0) & who.any(1) & (land.steps(seat, middle) > 4)
-    number, really = found(land, s, really, middle, who.long().argmax(1), who, parent, dice)
+    title = dice.whole(len(words.TITLES), 1)
+    number, really = found(land, s, really, middle, who.long().argmax(1), who, parent, title)
     about = torch.zeros_like(s.news[:, 0]).scatter_(1, number[:, None], parent[:, None] + 1)
     s.news[:, words.REVOLT] += about * really[:, None]
 
@@ -247,6 +257,24 @@ def _war(land: Land, s: State, spot: Spot, dice: Dice) -> None:
     s.wish = torch.where(pair, WAR, s.wish)
     told = pair & (s.hall > 0)[:, None]
     s.news[:, words.WAR] = torch.where(told.any(2), told.long().argmax(2) + 1, 0)
+
+
+def _romance(land: Land, s: State, spot: Spot, dice: Dice) -> None:
+    """Everybody grown likes everybody here so much that whoever talks to another may marry."""
+    who = _people(s, _where(land, s, spot)[1])
+    s.bond = torch.where(who[:, :, None] & who[:, None], s.bond.clamp(min=0.58), s.bond)
+    s.mood = torch.where(who & (s.age >= GROWN), ties.MOOD, s.mood)
+
+
+def _feud(land: Land, s: State, spot: Spot, dice: Dice) -> None:
+    """The two largest families here begin to hate each other."""
+    who = _people(s, _where(land, s, spot)[1])
+    count = torch.zeros(land.worlds, ties.FAMILIES, device=land.device)
+    most, which = count.scatter_add_(1, s.family, who.float()).topk(2, 1)
+    there = most[:, 1] > 0
+    one, other = which.unbind(1)
+    for a, b in ((one, other), (other, one)):
+        s.feud[land.world[there], a[there], b[there]] = 1.0
 
 
 def _touched(land: Land, s: State, under: Tensor) -> Tensor:
@@ -284,6 +312,8 @@ _ALL = cast(
         ("revolt", "People break away and found their own kingdom", "Crowns", 6, _revolt),
         ("war", "Kingdoms attack each other", "Crowns", 3, _war),
         ("peace", "Kingdoms make peace with everybody", "Crowns", 3, _peace),
+        ("romance", "People fall in love, even with their enemies", "Hearts", 3, _romance),
+        ("feud", "Two families begin to hate each other", "Hearts", 5, _feud),
         ("hunger", "Whether people need to eat", "Laws", -1, _law(0)),
         ("aging", "Whether people die of old age", "Laws", -1, _law(1)),
         ("wars", "Whether there can be wars", "Laws", -1, _law(2)),
@@ -294,5 +324,6 @@ _ALL = cast(
             -1,
             _law(3),
         ),
+        ("feuds", "Whether people fight for their families", "Laws", -1, _law(4)),
     ),
 )

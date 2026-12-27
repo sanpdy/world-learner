@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { post, stream, type Config } from "./api";
-import { readLive, type Frame, type Power, type Replay, type Scene } from "./replay";
+import { linksOf, tint } from "./links";
+import { readLive, type Frame, type Power, type Replay, type Scene, type SceneEvent } from "./replay";
 
 export const PACES = [0.5, 1, 2, 5, 10, 25];
 
@@ -168,38 +169,71 @@ function shade(scene: Scene, { kind, values }: Row): string | undefined {
 
 const HIDDEN = (scene: Scene, kind: number) => [scene.kinds[kind]!.side, scene.kinds[kind]!.look];
 
+/** What somebody is called, with the name of the family if there is one. */
 function title(scene: Scene, row: Row): string {
   const named = scene.kinds[row.kind]!.values;
-  const at = named.findIndex(([name, , , options]) => name === "name" && options);
-  return at < 0 ? scene.kinds[row.kind]!.name : (named[at]![3]![row.values[at]!] ?? "");
+  const word = (called: string) => {
+    const at = named.findIndex(([name, , , options]) => name === called && options?.length);
+    return at < 0 ? "" : (named[at]![3]![row.values[at]!] ?? "");
+  };
+  return [word("name"), word("name") && word("family")].filter(Boolean).join(" ") || scene.kinds[row.kind]!.name;
 }
 
-/** Everything about one body: words, numbers, and shares as bars. */
-export function About({ replay, frame, entity, onClose }: { replay: Replay; frame: Frame | null; entity: number; onClose: () => void }) {
-  const at = frame ? frame.entity.indexOf(entity) : -1;
+function rowOf(replay: Replay, frame: Frame, entity: number): Row | null {
+  const at = frame.entity.indexOf(entity);
+  if (at < 0) return null;
+  const kind = frame.kind[at]!;
+  return { entity, kind, values: Array.from(frame.values.subarray(at * replay.width, at * replay.width + replay.scene.kinds[kind]!.values.length)) };
+}
+
+const clock = (replay: Replay, tick: number) => {
+  const seconds = Math.floor(tick * replay.scene.seconds_per_tick);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+};
+
+/** Everything about one body: words, numbers, shares as bars, who matters to it, and its story. */
+export function About(props: { replay: Replay; frame: Frame | null; entity: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onClose: () => void }) {
+  const { replay, frame, entity, stay, onStay, onSelect, onClose } = props;
+  const now = frame && rowOf(replay, frame, entity);
   const kept = useRef<(Row & { scene: Replay["scene"] }) | null>(null);
-  if (frame && at >= 0) {
-    const kind = frame.kind[at]!;
-    kept.current = { scene: replay.scene, entity, kind, values: Array.from(frame.values.subarray(at * replay.width, at * replay.width + replay.scene.kinds[kind]!.values.length)) };
-  } else if (kept.current?.entity !== entity) kept.current = null;
+  if (now) kept.current = { ...now, scene: replay.scene };
+  else if (kept.current?.entity !== entity) kept.current = null;
   const row = kept.current;
   if (!row) return null;
   const { scene } = row;
   const hidden = HIDDEN(scene, row.kind);
-  const all = scene.kinds[row.kind]!.values.map((value, i) => ({ value, now: row.values[i]! })).filter(({ value: [name] }) => !hidden.includes(name) && name !== "name");
+  const all = scene.kinds[row.kind]!.values.map((value, i) => ({ value, now: row.values[i]! })).filter(({ value: [name, , , , of] }) => !hidden.includes(name) && name !== "name" && name !== "family" && !of);
+  const near = linksOf(scene.kinds[row.kind]!).flatMap(({ name, at }) => {
+    const other = frame && row.values[at]! >= 0 ? rowOf(replay, frame, row.values[at]!) : null;
+    return other ? [{ name, other }] : [];
+  });
+  const story = replay.events.filter(({ tick, text, who, other }) => text && (who === entity || other === entity) && (!frame || tick <= frame.tick)).slice(-60).reverse();
   const share = ({ value: [, low, high, options] }: (typeof all)[number]) => low === 0 && high === 1 && !options?.length;
   return (
     <section className="about" aria-label="Selected">
       <h2>
         <span>
           <i className="swatch" style={{ background: shade(scene, row) }} /> {title(scene, row)}
-          {at < 0 && " †"}
+          {!now && " †"}
         </span>
+        {now && scene.layers?.length ? (
+          <button onClick={() => onStay(!stay)} aria-pressed={stay} title="Keep them in the middle of the view">
+            Follow
+          </button>
+        ) : null}
         <button onClick={onClose} aria-label="Close">
           ✕
         </button>
       </h2>
-      {at < 0 && <p className="note">No longer here. This is how it was.</p>}
+      {!now && <p className="note">No longer here. This is how it was.</p>}
+      {near.map(({ name, other }) => (
+        <div className="kv" key={name}>
+          <span>{name}</span>
+          <button className="tie" onClick={() => onSelect(other.entity)}>
+            <i style={{ background: tint(name) }} /> {title(scene, other)}
+          </button>
+        </div>
+      ))}
       {all
         .filter((one) => !share(one))
         .map(({ value: [name, , , options], now }) => (
@@ -208,6 +242,16 @@ export function About({ replay, frame, entity, onClose }: { replay: Replay; fram
             <span>{options?.length ? (options[now] ?? now) : +now.toFixed(1)}</span>
           </div>
         ))}
+      {story.length > 0 && (
+        <div className="story">
+          <h3>Story</h3>
+          <div>
+            {story.map((event, i) => (
+              <Line key={`${event.tick}-${story.length - i}`} {...{ replay, event }} {...(frame ? { frame, onSelect } : {})} besides={entity} />
+            ))}
+          </div>
+        </div>
+      )}
       {all.filter(share).map(({ value: [name], now }) => (
         <div className="meter" key={name}>
           <span>{name}</span>
@@ -257,18 +301,20 @@ export function Sides({ replay, frame, selected, onSelect }: { replay: Replay; f
   );
 }
 
-/** What happened, in words, the newest first. */
-export function Chronicle({ replay }: { replay: Replay }) {
-  const told = replay.events.filter(({ text }) => text).slice(-120).reverse();
-  if (!told.length) return <p className="note">Nothing worth telling so far.</p>;
-  const time = (tick: number) => {
-    const seconds = Math.floor(tick * replay.scene.seconds_per_tick);
-    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  };
-  return told.map((event, i) => (
-    <div className="told" data-what={event.name} key={`${event.tick}-${told.length - i}`}>
-      <small>{time(event.tick)}</small>
-      <span>{event.text}</span>
+/** One sentence about what happened. If somebody in it is still there, a click finds them. */
+function Line({ replay, event, frame, besides, onSelect }: { replay: Replay; event: SceneEvent; frame?: Frame; besides?: number; onSelect?: (entity: number) => void }) {
+  const whom = onSelect && [event.who, event.other].find((one) => one >= 0 && one !== besides && frame?.entity.includes(one));
+  return (
+    <div className="told" data-what={event.name}>
+      <small>{clock(replay, event.tick)}</small>
+      {whom !== undefined ? <button onClick={() => onSelect!(whom)}>{event.text}</button> : <span>{event.text}</span>}
     </div>
-  ));
+  );
+}
+
+/** What happened, in words, the newest first. */
+export function Chronicle({ replay, frame, onSelect }: { replay: Replay; frame: Frame | null; onSelect: (entity: number) => void }) {
+  const told = replay.events.filter(({ text, small }) => text && !small).slice(-120).reverse();
+  if (!told.length) return <p className="note">Nothing worth telling so far.</p>;
+  return told.map((event, i) => <Line key={`${event.tick}-${told.length - i}`} {...{ replay, event }} {...(frame ? { frame, onSelect } : {})} />);
 }

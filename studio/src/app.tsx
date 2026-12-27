@@ -167,13 +167,18 @@ export function App() {
   const [power, setPower] = useState<Power | null>(null);
   const [size, setSize] = useState(2);
   const [body, setBody] = useState<number | null>(null);
+  const [stay, setStay] = useState(false);
+  const goSee = (who: number) => {
+    setBody(who);
+    view.current?.visit(who);
+  };
   const [liveSettings, setLiveSettings] = useState<Flat>({});
   const hold = (next: Power | null) => {
     setPower(next);
     if (next) setSize(next.brush);
   };
   useEffect(() => view.current?.hold(inside && power ? size : null), [inside, power, size]);
-  useEffect(() => view.current?.select(body), [body]);
+  useEffect(() => view.current?.select(body, stay), [body, stay]);
   useEffect(() => setBody(null), [replay]);
   useEffect(() => {
     end();
@@ -404,7 +409,7 @@ export function App() {
                   </button>
                 )}
               </div>
-              {body !== null && replay && <LiveAbout {...{ replay, frame, body }} onClose={() => setBody(null)} />}
+              {body !== null && replay && <LiveAbout {...{ replay, frame, body, stay }} onStay={setStay} onSelect={goSee} onClose={() => setBody(null)} />}
               {!session && (
                 <>
                   <p className="note">
@@ -471,8 +476,8 @@ export function App() {
                 />
               )}
               {mode === "Evaluate" && measured && <Life evaluation={measured} />}
-              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={(who) => { setBody(who); if (who !== null) view.current?.visit(who); }} />}
-              {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
+              {inside && session.replay && <LivePanel {...{ session, frame, power, size, body }} onHold={hold} onSize={setSize} onUse={(p) => use(p.name, 0, 0)} onSelect={goSee} />}
+              {mode === "Play" && !inside && <Watching run={run} replay={replay} file={file} frame={frame} body={body} onSelect={goSee} onPick={setPicked} onSeek={(t) => view.current?.seek(t)} />}
             </div>
           )}
         </section>
@@ -973,14 +978,16 @@ function Watching(props: {
   replay: Replay | null;
   file: string | null;
   frame: React.RefObject<Frame | null>;
+  body: number | null;
   onPick: (name: string) => void;
   onSeek: (tick: number) => void;
+  onSelect: (entity: number) => void;
 }) {
   const { run, replay, frame } = props;
   const shown = useShown(frame);
   // Where news is told in words, the rest would only hide it.
   const words = replay?.events.some(({ text }) => text);
-  const events = (replay?.events ?? []).filter(({ text }) => !words || text).slice(0, 500);
+  const events = (replay?.events ?? []).filter(({ text, small }) => !small && (!words || text)).slice(0, 500);
   return (
     <div className="columns">
       <div>
@@ -1024,7 +1031,7 @@ function Watching(props: {
             <small>{event.tick}</small>
           </button>
         ))}
-        {replay && !!shown && shown.kind.length > 12 && <Sides {...{ replay }} frame={shown} selected={null} onSelect={() => {}} />}
+        {replay && !!shown && shown.kind.length > 12 && <Sides {...{ replay }} frame={shown} selected={props.body} onSelect={props.onSelect} />}
         {replay && !replay.events.length && <p className="note">This world reports no events.</p>}
       </div>
     </div>
@@ -1041,8 +1048,8 @@ function useShown(frame: React.RefObject<Frame | null>): Frame | null {
   return frame.current;
 }
 
-function LiveAbout({ replay, frame, body, onClose }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number; onClose: () => void }) {
-  return <About replay={replay} frame={useShown(frame)} entity={body} onClose={onClose} />;
+function LiveAbout({ frame, body, ...rest }: { replay: Replay; frame: React.RefObject<Frame | null>; body: number; stay: boolean; onStay: (stay: boolean) => void; onSelect: (entity: number) => void; onClose: () => void }) {
+  return <About frame={useShown(frame)} entity={body} {...rest} />;
 }
 
 /** The lower panel while a world goes on live. */
@@ -1071,7 +1078,7 @@ function LivePanel(props: {
       </div>
       <div>
         <h2>What happened</h2>
-        <Chronicle replay={replay} />
+        <Chronicle replay={replay} frame={shown} onSelect={props.onSelect} />
       </div>
     </div>
   );
